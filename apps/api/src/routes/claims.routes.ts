@@ -44,8 +44,8 @@ claimsRouter.post("/claims/:claimId/evidence",requireRoles("organization_admin",
  try{const input=evidenceSchema.parse(req.body);const evidence=await addClaimEvidence(req.auth!.organizationId,req.auth!.userId,req.auth!.role,String(req.params.claimId??""),input);res.status(201).json({data:{evidence}});}catch(error){next(error);}
 });
 claimsRouter.patch("/claims/:claimId/evidence/:evidenceId/review",requireRoles("organization_admin","claims_manager","claims_adjuster"),async(req,res,next)=>{
- try{const input=evidenceReviewSchema.parse(req.body);const evidence=await reviewClaimEvidence(req.auth!.organizationId,req.auth!.userId,String(req.params.claimId??""),String(req.params.evidenceId??""),input.status,input.note);res.json({data:{evidence}});}catch(error){next(error);}
+ try{const input=evidenceReviewSchema.parse(req.body);const evidence=await reviewClaimEvidence(req.auth!.organizationId,req.auth!.userId,req.auth!.role,String(req.params.claimId??""),String(req.params.evidenceId??""),input.status,input.note);res.json({data:{evidence}});}catch(error){next(error);}
 });
 claimsRouter.post("/claims/:claimId/settle",requireRoles("organization_admin","finance_officer"),async(req,res,next)=>{
- try{const input=settlementSchema.parse(req.body);const data=await settleClaim(req.auth!.organizationId,req.auth!.userId,String(req.params.claimId??""),input.settlementAmountMinor,input.note);res.json({data});}catch(error){next(error);}
+ try{const input=settlementSchema.parse(req.body);const data=await settleClaim(req.auth!.organizationId,req.auth!.userId,req.auth!.role,String(req.params.claimId??""),input.settlementAmountMinor,input.note);res.json({data});}catch(error){next(error);}
 });
