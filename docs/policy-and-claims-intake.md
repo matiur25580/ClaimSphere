@@ -9,6 +9,7 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 - A policy is active only when the current time falls inside its effective window. Future-effective policies start as drafts and can be activated once the effective date is reached.
 - Policy numbers are unique within an organization.
 - Policyholders can list only their own policies; claims staff can list the organization portfolio.
+- Policy lifecycle changes are recorded as append-only tenant-scoped events. Authorized users can read a paginated history for a policy; policyholders can read history only for their own policy.
 
 ## First Notice of Loss (FNOL)
 
@@ -17,6 +18,7 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 - Loss dates cannot be in the future.
 - Estimated loss is stored as integer minor currency units, must use the policy currency, and cannot exceed the policy coverage limit.
 - Claims start in `submitted` and receive a collision-resistant claim number.
+- Claim detail responses include tenant-scoped event history with actor names; actor email addresses are not exposed in event history or adjuster summaries.
 - Claim status changes are checked against a finite transition map and role-specific permissions, then recorded as actor-attributed events.
 - Claim creation, status transitions, assignment, evidence registration/review and settlement commit together with their corresponding audit event in a MongoDB transaction.
 - Claim creators cannot approve/reject their own claims.
@@ -42,6 +44,7 @@ The evidence endpoint records metadata only: file name, allowed MIME type, byte 
 | GET | `/policies` | Claims staff/auditor/policyholder | List tenant policies (policyholder sees own only) |
 | POST | `/policies` | Organization admin/claims manager | Create policy for active policyholder membership |
 | POST | `/policies/:policyId/activate` | Organization admin/claims manager | Activate a draft inside its effective window |
+| GET | `/policies/:policyId/events` | Claims staff/auditor/policyholder | Read paginated policy lifecycle history; policyholders see own policy only |
 | GET | `/claims` | Claims staff/auditor/policyholder | Filtered paginated claims |
 | POST | `/claims` | Claims staff/policyholder | Submit FNOL against an in-force policy |
 | GET | `/claims/:claimId` | Claims staff/auditor/policyholder | Read claim, evidence metadata and event history |
@@ -71,3 +74,4 @@ under_review / investigation -> rejected -> closed
 - Policyholder onboarding/invitations, policy endorsements, renewals, claims SLA scheduling, notifications, inspection assignments and document extraction are future milestones.
 - No fraud score or AI decision is generated. Any future risk signals must be explainable and reviewed by an authorized human.
 - Cross-tenant integration tests, concurrent workflow tests, privacy review and jurisdiction-specific insurance compliance review are required before real use.
+- Claim and policy history currently expose operational actor names only; production deployments should apply an organization-specific retention schedule and access logging to audit-history reads.
