@@ -100,6 +100,16 @@ describe("claims service integration",()=>{
    organizationId,policyId:policy._id,action:"policy_activated",fromStatus:"draft",toStatus:"active"
   })).toBe(1);
  });
+ it("prevents mutation of persisted policy audit-event fields",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const event=await PolicyEvent.findOne({organizationId,policyId:policy._id,action:"policy_created"});
+  expect(event).toBeTruthy();
+  await PolicyEvent.updateOne({_id:event?._id},{$set:{action:"tampered",actorId:policyholderId,organizationId:policyholderId}});
+  const persisted=await PolicyEvent.findById(event?._id).lean();
+  expect(persisted?.action).toBe("policy_created");
+  expect(String(persisted?.actorId)).toBe(String(adminId));
+  expect(String(persisted?.organizationId)).toBe(String(organizationId));
+ });
  it("rejects a loss outside a historical policy term",async()=>{
   const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
   await expect(createClaim(String(organizationId),String(policyholderId),"policyholder",{
@@ -238,6 +248,22 @@ describe("claims service integration",()=>{
   expect(attempts.filter(item=>item.status==="fulfilled")).toHaveLength(1);
   expect(await Claim.countDocuments({_id:result.claim._id,organizationId,status:"triage"})).toBe(1);
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_status_changed",toStatus:"triage"})).toBe(1);
+ });
+ it("blocks settlement after the finance reviewer's membership is revoked",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
+  await Membership.updateOne({userId:adminId,organizationId},{$set:{status:"revoked"}});
+  await expect(settleClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),150000,"Final settlement authorized."))
+   .rejects.toMatchObject({status:403,code:"ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED"});
+  expect((await Claim.findById(result.claim._id))?.status).toBe("approved");
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_settled"})).toBe(0);
  });
  it("settles a claim only once under concurrent finance requests",async()=>{
   const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
