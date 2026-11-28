@@ -7,7 +7,7 @@ import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
 import {PolicyEvent} from "../models/policy-event.model.js";
 import {Policy} from "../models/policy.model.js";
-import {addClaimEvidence,createClaim,createPolicy,reviewClaimEvidence} from "./claims.service.js";
+import {addClaimEvidence,createClaim,createPolicy,listPolicyEvents,reviewClaimEvidence} from "./claims.service.js";
 
 const adminId=new Types.ObjectId();
 const policyholderId=new Types.ObjectId();
@@ -60,6 +60,16 @@ describe("claims service integration",()=>{
   expect(result.claim.policyholderUserId.toString()).toBe(String(policyholderId));
   expect(await Claim.countDocuments({organizationId,policyId:policy._id})).toBe(1);
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_submitted"})).toBe(1);
+ });
+ it("returns policy lifecycle history only to users authorized for that tenant policy",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const ownHistory=await listPolicyEvents(String(organizationId),String(policyholderId),"policyholder",String(policy._id),{page:1,limit:10});
+  expect(ownHistory.events).toHaveLength(1);
+  expect(ownHistory.events[0]?.action).toBe("policy_created");
+  const otherOrganizationId=new Types.ObjectId();
+  await Organization.create({_id:otherOrganizationId,name:"Other Claims Tenant",slug:"other-claims-tenant",createdBy:adminId});
+  await expect(listPolicyEvents(String(otherOrganizationId),String(adminId),"organization_admin",String(policy._id),{page:1,limit:10}))
+   .rejects.toMatchObject({status:404,code:"POLICY_NOT_FOUND"});
  });
  it("records policy activation in the same transaction as the lifecycle change",async()=>{
   const now=new Date();
