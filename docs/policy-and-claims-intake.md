@@ -22,6 +22,7 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 - Claim status changes are checked against a finite transition map and role-specific permissions, then recorded as actor-attributed events.
 - Claim creation, status transitions, assignment, evidence registration/review and settlement commit together with their corresponding audit event in a MongoDB transaction.
 - Claim creators cannot approve/reject their own claims.
+- Claim decisions, evidence reviews and settlements revalidate the acting reviewer's active tenant membership and exact reviewer role inside the same transaction as the mutation and audit event. Policy and claim audit-event identity/action fields are immutable at the Mongoose model layer.
 - Claims managers/admins can assign only active tenant members with the claims-adjuster role.
 - Finance officers/admins can settle only approved claims. Settlement must not exceed the lower of the estimated loss after applying the deductible and the policy coverage limit; the settlement rationale is stored separately from the original approval/rejection decision.
 
