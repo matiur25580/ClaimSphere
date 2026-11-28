@@ -1,12 +1,12 @@
 import {Router} from "express";
 import {authenticate,requireRoles} from "../middleware/auth.middleware.js";
 import {
- activatePolicy,addClaimEvidence,assignClaim,createClaim,createPolicy,getClaim,listClaims,listPolicies,
+ activatePolicy,addClaimEvidence,assignClaim,createClaim,createPolicy,getClaim,listClaims,listPolicies,listPolicyEvents,
  reviewClaimEvidence,settleClaim,transitionClaim
 } from "../services/claims.service.js";
 import {
  assignClaimSchema,claimListSchema,claimTransitionSchema,createClaimSchema,createPolicySchema,
- evidenceReviewSchema,evidenceSchema,policyListSchema,settlementSchema
+ evidenceReviewSchema,evidenceSchema,policyEventListSchema,policyListSchema,settlementSchema
 } from "./claims.schemas.js";
 
 export const claimsRouter=Router();
@@ -20,6 +20,9 @@ claimsRouter.post("/policies",requireRoles("organization_admin","claims_manager"
 });
 claimsRouter.post("/policies/:policyId/activate",requireRoles("organization_admin","claims_manager"),async(req,res,next)=>{
  try{const policy=await activatePolicy(req.auth!.organizationId,req.auth!.userId,String(req.params.policyId??""));res.json({data:{policy}});}catch(error){next(error);}
+});
+claimsRouter.get("/policies/:policyId/events",requireRoles("organization_admin","claims_manager","claims_adjuster","fraud_investigator","finance_officer","auditor","policyholder"),async(req,res,next)=>{
+ try{const filters=policyEventListSchema.parse(req.query);const data=await listPolicyEvents(req.auth!.organizationId,req.auth!.userId,req.auth!.role,String(req.params.policyId??""),filters);res.json({data});}catch(error){next(error);}
 });
 
 claimsRouter.get("/claims",requireRoles("organization_admin","claims_manager","claims_adjuster","fraud_investigator","finance_officer","auditor","policyholder"),async(req,res,next)=>{
