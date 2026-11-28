@@ -18,12 +18,12 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 - Loss dates cannot be in the future.
 - Estimated loss is stored as integer minor currency units, must use the policy currency, and cannot exceed the policy coverage limit.
 - Claims start in `submitted` and receive a collision-resistant claim number.
-- Claim detail responses include tenant-scoped event history with actor names; actor email addresses are not exposed in event history or adjuster summaries.
+- Claim detail responses include tenant-scoped event history with actor names; actor email addresses are not exposed in event history or adjuster summaries. Policyholders receive a reduced event/evidence projection without internal event metadata or reviewer notes.
 - Claim status changes are checked against a finite transition map and role-specific permissions, then recorded as actor-attributed events.
 - Claim creation, status transitions, assignment, evidence registration/review and settlement commit together with their corresponding audit event in a MongoDB transaction.
 - Claim creators cannot approve/reject their own claims.
 - Claims managers/admins can assign only active tenant members with the claims-adjuster role.
-- Finance officers/admins can settle only approved claims and settlement cannot exceed the policy limit after deductible.
+- Finance officers/admins can settle only approved claims. Settlement must not exceed the lower of the estimated loss and the policy coverage limit after deductible; the settlement rationale is stored separately from the original approval/rejection decision.
 
 ## Evidence metadata boundary
 
@@ -32,7 +32,7 @@ The evidence endpoint records metadata only: file name, allowed MIME type, byte 
 - Maximum declared size: 25 MiB.
 - Allowed declared MIME types: PDF, JPEG, PNG, WebP and plain text.
 - SHA-256 must be a 64-character hexadecimal digest.
-- Evidence is pending review until an authorized adjuster/claims manager accepts or rejects it.
+- Evidence is pending review until an authorized adjuster/claims manager accepts or rejects it. Storage references are omitted from both registration and review responses.
 - Rejection requires a reason.
 
 **No file upload, object-storage provider, malware scanner, or download endpoint is implemented in this milestone.** Never treat client-supplied metadata as proof that a file is safe or exists. A production adapter must verify the actual object, checksum, MIME signature, authorization, malware scan result, retention policy and encryption before accepting a storage reference.
