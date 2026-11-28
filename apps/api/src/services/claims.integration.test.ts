@@ -5,6 +5,7 @@ import {Organization} from "../models/organization.model.js";
 import {Membership} from "../models/membership.model.js";
 import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
+import {PolicyEvent} from "../models/policy-event.model.js";
 import {Policy} from "../models/policy.model.js";
 import {addClaimEvidence,createClaim,createPolicy,reviewClaimEvidence} from "./claims.service.js";
 
@@ -46,6 +47,7 @@ describe("claims service integration",()=>{
  it("creates a historical policy as expired and accepts a loss from its covered term",async()=>{
   const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
   expect(policy.status).toBe("expired");
+  expect(await PolicyEvent.countDocuments({organizationId,policyId:policy._id,action:"policy_created",toStatus:"expired"})).toBe(1);
   const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
    policyId:String(policy._id),
    lossDate:"2024-08-15T12:00:00.000Z",
@@ -58,6 +60,23 @@ describe("claims service integration",()=>{
   expect(result.claim.policyholderUserId.toString()).toBe(String(policyholderId));
   expect(await Claim.countDocuments({organizationId,policyId:policy._id})).toBe(1);
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_submitted"})).toBe(1);
+ });
+ it("records policy activation in the same transaction as the lifecycle change",async()=>{
+  const now=new Date();
+  const policy=await Policy.create({
+   organizationId,policyNumber:"ACTIVATE-001",policyholderUserId:policyholderId,
+   productLine:"auto",insuredItem:"2019 passenger vehicle",
+   coverageSummary:"Active coverage prepared for a lifecycle activation test.",
+   coverageLimitMinor:500000,deductibleMinor:50000,currency:"USD",
+   effectiveAt:new Date(now.getTime()-60_000),expiresAt:new Date(now.getTime()+86_400_000),
+   status:"draft",createdBy:adminId,updatedBy:adminId
+  });
+  const {activatePolicy}=await import("./claims.service.js");
+  const activated=await activatePolicy(String(organizationId),String(adminId),String(policy._id));
+  expect(activated.status).toBe("active");
+  expect(await PolicyEvent.countDocuments({
+   organizationId,policyId:policy._id,action:"policy_activated",fromStatus:"draft",toStatus:"active"
+  })).toBe(1);
  });
  it("rejects a loss outside a historical policy term",async()=>{
   const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
