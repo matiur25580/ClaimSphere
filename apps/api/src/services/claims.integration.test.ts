@@ -135,6 +135,8 @@ describe("claims service integration",()=>{
   const reviewed=await reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"accepted","");
   expect(reviewed?.status).toBe("accepted");
   expect(String(reviewed?.reviewedBy)).toBe(String(reviewerId));
+  await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"rejected","Changed decision"))
+   .rejects.toMatchObject({status:409,code:"EVIDENCE_ALREADY_REVIEWED"});
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_evidence_reviewed"})).toBe(1);
  });
  it("does not expose a policy belonging to another organization",async()=>{
