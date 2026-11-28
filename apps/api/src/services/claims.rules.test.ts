@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {canRoleTransition,canTransitionClaim,isEvidenceMetadataSafe,isLossCovered} from "./claims.rules.js";
+import {canRoleTransition,canTransitionClaim,derivePolicyStatus,isEvidenceMetadataSafe,isLossCovered} from "./claims.rules.js";
 describe("policy coverage rules",()=>{
  it("requires a loss date inside the effective coverage window",()=>{
   expect(isLossCovered("active","2026-01-01","2026-12-31","2026-06-01")).toBe(true);
@@ -46,5 +46,22 @@ describe("claim transition authorization",()=> {
   expect(canRoleTransition("claims_adjuster","approved")).toBe(false);
   expect(canRoleTransition("finance_officer","approved")).toBe(true);
   expect(canRoleTransition("auditor","closed")).toBe(false);
+ });
+});
+
+describe("policy lifecycle derivation",()=>{
+ const now=new Date("2026-06-15T12:00:00.000Z");
+ it("marks future-effective policies as drafts",()=>{
+  expect(derivePolicyStatus("2026-07-01T00:00:00.000Z","2027-07-01T00:00:00.000Z",now)).toBe("draft");
+ });
+ it("marks policies covering the current instant as active",()=>{
+  expect(derivePolicyStatus("2026-01-01T00:00:00.000Z","2026-12-31T23:59:59.000Z",now)).toBe("active");
+ });
+ it("marks historical policies as expired instead of drafts",()=>{
+  expect(derivePolicyStatus("2025-01-01T00:00:00.000Z","2025-12-31T23:59:59.000Z",now)).toBe("expired");
+ });
+ it("rejects invalid or reversed policy terms",()=>{
+  expect(()=>derivePolicyStatus("invalid","2026-12-31",now)).toThrow(RangeError);
+  expect(()=>derivePolicyStatus("2026-12-31","2026-01-01",now)).toThrow(RangeError);
  });
 });
