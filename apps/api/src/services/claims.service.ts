@@ -120,7 +120,7 @@ export async function listClaims(org: string, actor: string, role: string, filte
   if (filters.status) query.status = filters.status;
   if (filters.severity) query.severity = filters.severity;
   const [claims, total] = await Promise.all([
-    Claim.find(query).populate("policyId", "policyNumber productLine currency coverageLimitMinor").populate("assignedAdjusterId", "firstName lastName email")
+    Claim.find(query).populate("policyId", "policyNumber productLine currency coverageLimitMinor").populate("assignedAdjusterId", "firstName lastName")
       .sort({ reportedAt: -1, _id: 1 }).skip((filters.page - 1) * filters.limit).limit(filters.limit).lean(),
     Claim.countDocuments(query)
   ]);
@@ -136,7 +136,7 @@ export async function getClaim(org: string, id: string, actor: string, role: str
   if (!claim) fail(404, "CLAIM_NOT_FOUND", "The claim was not found in this organization.");
   const [evidence, events] = await Promise.all([
     ClaimEvidence.find({ claimId: id, organizationId: org }).sort({ createdAt: -1 }).lean(),
-    ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName email").sort({ occurredAt: 1 }).lean()
+    ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName").sort({ occurredAt: 1 }).lean()
   ]);
   return { claim, evidence, events };
 }
