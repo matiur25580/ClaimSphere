@@ -27,7 +27,7 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 
 ## Evidence metadata boundary
 
-The evidence endpoint records metadata only: file name, allowed MIME type, byte size, SHA-256 checksum, category and opaque storage reference. The storage reference must not be a path or URL. It represents an object already placed in a private external storage adapter.
+The evidence endpoint records metadata only: file name, allowed MIME type, byte size, SHA-256 checksum, category and opaque storage reference. The storage reference must not be a path or URL. It represents an object already placed in a private external storage adapter. The private storage reference is never returned by the API; claim detail and evidence-registration responses expose display metadata only.
 
 - Maximum declared size: 25 MiB.
 - Allowed declared MIME types: PDF, JPEG, PNG, WebP and plain text.
