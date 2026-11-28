@@ -5,7 +5,7 @@ import { ClaimEvidence } from "../models/claim-evidence.model.js";
 import { ClaimEvent } from "../models/claim-event.model.js";
 import { Membership } from "../models/membership.model.js";
 import { Policy } from "../models/policy.model.js";
-import { canRoleTransition, canTransitionClaim, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
+import { canRoleTransition, canTransitionClaim, derivePolicyStatus, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
 type ClaimStatus = "submitted" | "triage" | "under_review" | "awaiting_documents" | "investigation" | "approved" | "rejected" | "settled" | "closed";
 
 export class ClaimsError extends Error {
@@ -29,9 +29,9 @@ export async function createPolicy(org: string, actor: string, input: {
   const member = await Membership.findOne({ userId: input.policyholderUserId, organizationId: org, status: "active", role: "policyholder" }).select("_id");
   if (!member) fail(400, "POLICYHOLDER_MEMBERSHIP_REQUIRED", "The policyholder must have an active policyholder membership in this organization.");
   const effectiveAt = new Date(input.effectiveAt), expiresAt = new Date(input.expiresAt), now = new Date();
-  if (!Number.isFinite(effectiveAt.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= effectiveAt || expiresAt <= now) fail(400, "INVALID_POLICY_TERM", "Policy expiry must be after its effective date and in the future.");
+  if (!Number.isFinite(effectiveAt.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= effectiveAt) fail(400, "INVALID_POLICY_TERM", "Policy expiry must be after its effective date.");
   if (input.deductibleMinor > input.coverageLimitMinor) fail(400, "INVALID_POLICY_LIMITS", "The deductible cannot exceed the coverage limit.");
-  const status = effectiveAt <= now && expiresAt >= now ? "active" : "draft";
+  const status = derivePolicyStatus(effectiveAt, expiresAt, now);
   return Policy.create({ ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(), currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status, createdBy: actor, updatedBy: actor });
 }
 
