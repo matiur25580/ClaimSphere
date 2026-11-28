@@ -129,6 +129,7 @@ describe("claims service integration",()=>{
    fileName:"repair-estimate.pdf",mimeType:"application/pdf",sizeBytes:1024,
    sha256:"a".repeat(64),storageRef:"claim_evidence_001",category:"repair_estimate"
   });
+  expect(evidence).not.toHaveProperty("storageRef");
   await expect(reviewClaimEvidence(String(organizationId),String(adjusterId),String(result.claim._id),String(evidence?._id),"accepted","")).rejects.toMatchObject({
    status:403,code:"SELF_EVIDENCE_REVIEW_BLOCKED"
   });
