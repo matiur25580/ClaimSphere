@@ -132,10 +132,10 @@ export async function getClaim(org: string, id: string, actor: string, role: str
   const query: Record<string, unknown> = { _id: id, organizationId: org };
   if (role === "policyholder") query.policyholderUserId = actor;
   const claim = await Claim.findOne(query).populate("policyId", "policyNumber productLine insuredItem coverageSummary coverageLimitMinor deductibleMinor currency effectiveAt expiresAt")
-    .populate("assignedAdjusterId", "firstName lastName email").lean();
+    .populate("assignedAdjusterId", "firstName lastName").lean();
   if (!claim) fail(404, "CLAIM_NOT_FOUND", "The claim was not found in this organization.");
   const [evidence, events] = await Promise.all([
-    ClaimEvidence.find({ claimId: id, organizationId: org }).sort({ createdAt: -1 }).lean(),
+    ClaimEvidence.find({ claimId: id, organizationId: org }).select("-storageRef").sort({ createdAt: -1 }).lean(),
     ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName").sort({ occurredAt: 1 }).lean()
   ]);
   return { claim, evidence, events };
@@ -205,7 +205,7 @@ export async function addClaimEvidence(org: string, actor: string, role: string,
     });
   } finally { await session.endSession(); }
   if (!evidenceId) fail(500, "EVIDENCE_CREATE_FAILED", "Evidence metadata could not be registered.");
-  return ClaimEvidence.findOne({ _id: evidenceId, organizationId: org }).lean();
+  return ClaimEvidence.findOne({ _id: evidenceId, organizationId: org }).select("-storageRef").lean();
 }
 
 export async function reviewClaimEvidence(org: string, actor: string, claimId: string, evidenceId: string, status: "accepted" | "rejected", note: string) {
