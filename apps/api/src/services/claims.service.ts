@@ -77,7 +77,7 @@ export async function listPolicyEvents(org: string, actor: string, role: string,
   if (!policy) fail(404, "POLICY_NOT_FOUND", "The policy was not found in this organization.");
   const query = { organizationId: org, policyId };
   const [events, total] = await Promise.all([
-    PolicyEvent.find(query).populate("actorId", "firstName lastName email")
+    PolicyEvent.find(query).populate("actorId", "firstName lastName")
       .sort({ occurredAt: -1, _id: -1 }).skip((filters.page - 1) * filters.limit).limit(filters.limit).lean(),
     PolicyEvent.countDocuments(query)
   ]);
