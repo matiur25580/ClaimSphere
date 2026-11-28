@@ -6,7 +6,7 @@ import {Membership} from "../models/membership.model.js";
 import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
 import {Policy} from "../models/policy.model.js";
-import {ClaimsError,createClaim,createPolicy} from "./claims.service.js";
+import {createClaim,createPolicy} from "./claims.service.js";
 
 const adminId=new Types.ObjectId();
 const policyholderId=new Types.ObjectId();
