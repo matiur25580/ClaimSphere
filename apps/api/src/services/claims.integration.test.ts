@@ -26,7 +26,10 @@ beforeEach(async()=>{
   {_id:policyholderId,email:"holder.claims@example.com",passwordHash:"test-hash",firstName:"Taylor",lastName:"Holder"}
  ]);
  await Organization.create({_id:organizationId,name:"Historical Cover Assurance",slug:"historical-cover-assurance",createdBy:adminId});
- await Membership.create({userId:policyholderId,organizationId,role:"policyholder",status:"active"});
+ await Membership.create([
+  {userId:adminId,organizationId,role:"organization_admin",status:"active"},
+  {userId:policyholderId,organizationId,role:"policyholder",status:"active"}
+ ]);
 });
 afterAll(async()=>{await mongoose.disconnect();});
 
@@ -130,14 +133,14 @@ describe("claims service integration",()=>{
    sha256:"a".repeat(64),storageRef:"claim_evidence_001",category:"repair_estimate"
   });
   expect(evidence).not.toHaveProperty("storageRef");
-  await expect(reviewClaimEvidence(String(organizationId),String(adjusterId),String(result.claim._id),String(evidence?._id),"accepted","")).rejects.toMatchObject({
+  await expect(reviewClaimEvidence(String(organizationId),String(adjusterId),"claims_adjuster",String(result.claim._id),String(evidence?._id),"accepted","")).rejects.toMatchObject({
    status:403,code:"SELF_EVIDENCE_REVIEW_BLOCKED"
   });
-  const reviewed=await reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"accepted","");
+  const reviewed=await reviewClaimEvidence(String(organizationId),String(reviewerId),"claims_adjuster",String(result.claim._id),String(evidence?._id),"accepted","");
   expect(reviewed?.status).toBe("accepted");
   expect(reviewed).not.toHaveProperty("storageRef");
   expect(String(reviewed?.reviewedBy)).toBe(String(reviewerId));
-  await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"rejected","Changed decision"))
+  await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),"claims_adjuster",String(result.claim._id),String(evidence?._id),"rejected","Changed decision"))
    .rejects.toMatchObject({status:409,code:"EVIDENCE_ALREADY_REVIEWED"});
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_evidence_reviewed"})).toBe(1);
  });
@@ -167,6 +170,40 @@ describe("claims service integration",()=>{
   await expect(getClaim(String(otherOrganizationId),String(result.claim._id),String(adminId),"organization_admin"))
    .rejects.toMatchObject({status:404,code:"CLAIM_NOT_FOUND"});
  });
+ it("blocks evidence review when the reviewer's membership has been suspended",async()=>{
+  const reviewerId=new Types.ObjectId();
+  await User.create({_id:reviewerId,email:"suspended.reviewer@example.com",passwordHash:"test-hash",firstName:"Sam",lastName:"Reviewer"});
+  await Membership.create({userId:reviewerId,organizationId,role:"claims_adjuster",status:"active"});
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  const evidence=await addClaimEvidence(String(organizationId),String(policyholderId),"policyholder",String(result.claim._id),{
+   fileName:"repair-estimate.pdf",mimeType:"application/pdf",sizeBytes:1024,
+   sha256:"c".repeat(64),storageRef:"suspended_reviewer_01",category:"repair_estimate"
+  });
+  await Membership.updateOne({userId:reviewerId,organizationId},{$set:{status:"suspended"}});
+  await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),"claims_adjuster",String(result.claim._id),String(evidence?._id),"accepted",""))
+   .rejects.toMatchObject({status:403,code:"ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED"});
+  expect((await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_evidence_reviewed"}))).toBe(0);
+ });
+ it("revalidates active membership before a claim approval decision",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
+  await Membership.updateOne({userId:adminId,organizationId},{$set:{status:"revoked"}});
+  await expect(transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review."))
+   .rejects.toMatchObject({status:403,code:"ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED"});
+  expect((await Claim.findById(result.claim._id))?.status).toBe("under_review");
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_status_changed",toStatus:"approved"})).toBe(0);
+ });
  it("caps settlement by estimated loss, preserves the approval decision and records settlement rationale",async()=>{
   const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
   const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
@@ -178,9 +215,9 @@ describe("claims service integration",()=>{
   await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
   const approved=await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
   expect(approved.claim.decision).toBe("Approved after claim review.");
-  await expect(settleClaim(String(organizationId),String(adminId),String(result.claim._id),150001,"Settlement approved after review."))
+  await expect(settleClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),150001,"Settlement approved after review."))
    .rejects.toMatchObject({status:400,code:"SETTLEMENT_LIMIT_EXCEEDED"});
-  const settled=await settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"Final settlement authorized.");
+  const settled=await settleClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),150000,"Final settlement authorized.");
   expect(settled.claim.status).toBe("settled");
   expect(settled.claim.settlementAmountMinor).toBe(150000);
   expect(settled.claim.decision).toBe("Approved after claim review.");
@@ -213,8 +250,8 @@ describe("claims service integration",()=>{
   await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
   await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
   const attempts=await Promise.allSettled([
-   settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"First authorized settlement."),
-   settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"Duplicate settlement attempt.")
+   settleClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),150000,"First authorized settlement."),
+   settleClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),150000,"Duplicate settlement attempt.")
   ]);
   expect(attempts.filter(item=>item.status==="fulfilled")).toHaveLength(1);
   expect(await Claim.countDocuments({_id:result.claim._id,organizationId,status:"settled",settlementAmountMinor:150000})).toBe(1);
