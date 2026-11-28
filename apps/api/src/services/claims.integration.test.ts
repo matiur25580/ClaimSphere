@@ -7,7 +7,7 @@ import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
 import {PolicyEvent} from "../models/policy-event.model.js";
 import {Policy} from "../models/policy.model.js";
-import {addClaimEvidence,createClaim,createPolicy,listPolicyEvents,reviewClaimEvidence} from "./claims.service.js";
+import {addClaimEvidence,createClaim,createPolicy,getClaim,listPolicyEvents,reviewClaimEvidence} from "./claims.service.js";
 
 const adminId=new Types.ObjectId();
 const policyholderId=new Types.ObjectId();
@@ -138,6 +138,30 @@ describe("claims service integration",()=>{
   await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"rejected","Changed decision"))
    .rejects.toMatchObject({status:409,code:"EVIDENCE_ALREADY_REVIEWED"});
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_evidence_reviewed"})).toBe(1);
+ });
+ it("keeps private evidence storage references out of claim detail and enforces policyholder ownership",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  await addClaimEvidence(String(organizationId),String(policyholderId),"policyholder",String(result.claim._id),{
+   fileName:"repair-estimate.pdf",mimeType:"application/pdf",sizeBytes:1024,
+   sha256:"b".repeat(64),storageRef:"private_storage_ref_002",category:"repair_estimate"
+  });
+  const detail=await getClaim(String(organizationId),String(result.claim._id),String(policyholderId),"policyholder");
+  expect(detail.evidence).toHaveLength(1);
+  expect(detail.evidence[0]).not.toHaveProperty("storageRef");
+  const otherPolicyholderId=new Types.ObjectId();
+  await User.create({_id:otherPolicyholderId,email:"unrelated.holder@example.com",passwordHash:"test-hash",firstName:"Riley",lastName:"Holder"});
+  await Membership.create({userId:otherPolicyholderId,organizationId,role:"policyholder",status:"active"});
+  await expect(getClaim(String(organizationId),String(result.claim._id),String(otherPolicyholderId),"policyholder"))
+   .rejects.toMatchObject({status:404,code:"CLAIM_NOT_FOUND"});
+  const otherOrganizationId=new Types.ObjectId();
+  await Organization.create({_id:otherOrganizationId,name:"Separate Claim Tenant",slug:"separate-claim-tenant",createdBy:adminId});
+  await expect(getClaim(String(otherOrganizationId),String(result.claim._id),String(adminId),"organization_admin"))
+   .rejects.toMatchObject({status:404,code:"CLAIM_NOT_FOUND"});
  });
  it("does not expose a policy belonging to another organization",async()=>{
   const otherOrganizationId=new Types.ObjectId();
