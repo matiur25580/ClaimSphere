@@ -178,13 +178,46 @@ describe("claims service integration",()=>{
   await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
   const approved=await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
   expect(approved.claim.decision).toBe("Approved after claim review.");
-  await expect(settleClaim(String(organizationId),String(adminId),String(result.claim._id),200001,"Settlement approved after review."))
+  await expect(settleClaim(String(organizationId),String(adminId),String(result.claim._id),150001,"Settlement approved after review."))
    .rejects.toMatchObject({status:400,code:"SETTLEMENT_LIMIT_EXCEEDED"});
-  const settled=await settleClaim(String(organizationId),String(adminId),String(result.claim._id),180000,"Final settlement authorized.");
+  const settled=await settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"Final settlement authorized.");
   expect(settled.claim.status).toBe("settled");
-  expect(settled.claim.settlementAmountMinor).toBe(180000);
+  expect(settled.claim.settlementAmountMinor).toBe(150000);
   expect(settled.claim.decision).toBe("Approved after claim review.");
   expect(settled.claim.settlementNote).toBe("Final settlement authorized.");
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_settled",toStatus:"settled"})).toBe(1);
+ });
+ it("allows only one concurrent claim status transition and appends one event",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  const attempts=await Promise.allSettled([
+   transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage"),
+   transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage")
+  ]);
+  expect(attempts.filter(item=>item.status==="fulfilled")).toHaveLength(1);
+  expect(await Claim.countDocuments({_id:result.claim._id,organizationId,status:"triage"})).toBe(1);
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_status_changed",toStatus:"triage"})).toBe(1);
+ });
+ it("settles a claim only once under concurrent finance requests",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
+  const attempts=await Promise.allSettled([
+   settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"First authorized settlement."),
+   settleClaim(String(organizationId),String(adminId),String(result.claim._id),150000,"Duplicate settlement attempt.")
+  ]);
+  expect(attempts.filter(item=>item.status==="fulfilled")).toHaveLength(1);
+  expect(await Claim.countDocuments({_id:result.claim._id,organizationId,status:"settled",settlementAmountMinor:150000})).toBe(1);
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_settled",toStatus:"settled"})).toBe(1);
  });
  it("does not expose a policy belonging to another organization",async()=>{
