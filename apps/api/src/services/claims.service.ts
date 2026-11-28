@@ -38,7 +38,7 @@ export async function createPolicy(org: string, actor: string, input: {
   if (input.deductibleMinor > input.coverageLimitMinor) fail(400, "INVALID_POLICY_LIMITS", "The deductible cannot exceed the coverage limit.");
   const status = derivePolicyStatus(effectiveAt, expiresAt, now);
   const session = await mongoose.startSession();
-  let created: (typeof Policy) extends never ? never : import("../models/policy.model.js").PolicyDocument | null;
+  let created: Awaited<ReturnType<typeof Policy.findById>> = null;
   try {
     await session.withTransaction(async () => {
       const [policy] = await Policy.create([{
