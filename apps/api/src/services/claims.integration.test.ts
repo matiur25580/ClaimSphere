@@ -73,7 +73,8 @@ describe("claims service integration",()=>{
   });
   const {activatePolicy}=await import("./claims.service.js");
   const activated=await activatePolicy(String(organizationId),String(adminId),String(policy._id));
-  expect(activated.status).toBe("active");
+  expect(activated).toBeTruthy();
+   expect((await Policy.findById(policy._id))?.status).toBe("active");
   expect(await PolicyEvent.countDocuments({
    organizationId,policyId:policy._id,action:"policy_activated",fromStatus:"draft",toStatus:"active"
   })).toBe(1);
