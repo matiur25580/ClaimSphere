@@ -5,6 +5,7 @@ import { ClaimEvidence } from "../models/claim-evidence.model.js";
 import { ClaimEvent } from "../models/claim-event.model.js";
 import { Membership } from "../models/membership.model.js";
 import { Policy } from "../models/policy.model.js";
+import { PolicyEvent } from "../models/policy-event.model.js";
 import { canRoleTransition, canTransitionClaim, derivePolicyStatus, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
 type ClaimStatus = "submitted" | "triage" | "under_review" | "awaiting_documents" | "investigation" | "approved" | "rejected" | "settled" | "closed";
 
@@ -21,6 +22,10 @@ async function appendEvent(input: { organizationId: string; claimId: string; act
   else await ClaimEvent.create(payload);
 }
 
+async function appendPolicyEvent(input: { organizationId: string; policyId: string; actorId: string; action: string; fromStatus?: string | null; toStatus?: string | null; metadata?: Record<string, unknown> }, session: mongoose.ClientSession) {
+  await PolicyEvent.create([{ ...input }], { session });
+}
+
 export async function createPolicy(org: string, actor: string, input: {
   policyNumber: string; policyholderUserId: string; productLine: string; insuredItem: string; coverageSummary: string;
   coverageLimitMinor: number; deductibleMinor: number; currency: string; effectiveAt: string; expiresAt: string;
@@ -32,7 +37,26 @@ export async function createPolicy(org: string, actor: string, input: {
   if (!Number.isFinite(effectiveAt.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= effectiveAt) fail(400, "INVALID_POLICY_TERM", "Policy expiry must be after its effective date.");
   if (input.deductibleMinor > input.coverageLimitMinor) fail(400, "INVALID_POLICY_LIMITS", "The deductible cannot exceed the coverage limit.");
   const status = derivePolicyStatus(effectiveAt, expiresAt, now);
-  return Policy.create({ ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(), currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status, createdBy: actor, updatedBy: actor });
+  const session = await mongoose.startSession();
+  let created: (typeof Policy) extends never ? never : import("../models/policy.model.js").PolicyDocument | null;
+  try {
+    await session.withTransaction(async () => {
+      const [policy] = await Policy.create([{
+        ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(),
+        currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status,
+        createdBy: actor, updatedBy: actor
+      }], { session });
+      if (!policy) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
+      created = policy;
+      await appendPolicyEvent({
+        organizationId: org, policyId: String(policy._id), actorId: actor,
+        action: "policy_created", toStatus: status,
+        metadata: { policyNumber: policy.policyNumber, effectiveAt: effectiveAt.toISOString(), expiresAt: expiresAt.toISOString() }
+      }, session);
+    });
+  } finally { await session.endSession(); }
+  if (!created) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
+  return created;
 }
 
 export async function listPolicies(org: string, actor: string, role: string, filters: { status?: string | undefined; page: number; limit: number }) {
@@ -215,11 +239,23 @@ export async function settleClaim(org: string, actor: string, id: string, settle
 export async function activatePolicy(org: string, actor: string, id: string) {
   if (!validId(id)) fail(400, "INVALID_POLICY_ID", "A valid policy identifier is required.");
   const now = new Date();
-  const policy = await Policy.findOneAndUpdate(
-    { _id: id, organizationId: org, status: "draft", effectiveAt: { $lte: now }, expiresAt: { $gt: now } },
-    { $set: { status: "active", updatedBy: actor } },
-    { new: true, runValidators: true }
-  );
-  if (!policy) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
-  return policy;
+  const session = await mongoose.startSession();
+  let activated: Awaited<ReturnType<typeof Policy.findById>> = null;
+  try {
+    await session.withTransaction(async () => {
+      const policy = await Policy.findOneAndUpdate(
+        { _id: id, organizationId: org, status: "draft", effectiveAt: { $lte: now }, expiresAt: { $gt: now } },
+        { $set: { status: "active", updatedBy: actor } },
+        { new: true, runValidators: true, session }
+      );
+      if (!policy) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
+      activated = policy;
+      await appendPolicyEvent({
+        organizationId: org, policyId: id, actorId: actor,
+        action: "policy_activated", fromStatus: "draft", toStatus: "active"
+      }, session);
+    });
+  } finally { await session.endSession(); }
+  if (!activated) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
+  return activated;
 }
