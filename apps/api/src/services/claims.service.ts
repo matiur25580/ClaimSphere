@@ -135,10 +135,11 @@ export async function getClaim(org: string, id: string, actor: string, role: str
     .populate("assignedAdjusterId", "firstName lastName").lean();
   if (!claim) fail(404, "CLAIM_NOT_FOUND", "The claim was not found in this organization.");
   const [evidence, events] = await Promise.all([
-    ClaimEvidence.find({ claimId: id, organizationId: org }).select("-storageRef").sort({ createdAt: -1 }).lean(),
+    ClaimEvidence.find({ claimId: id, organizationId: org }).select(role === "policyholder" ? "-storageRef -reviewNote" : "-storageRef").sort({ createdAt: -1 }).lean(),
     ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName").sort({ occurredAt: 1 }).lean()
   ]);
-  return { claim, evidence, events };
+  const visibleEvents = role === "policyholder" ? events.map(({ metadata: _internalMetadata, ...event }) => event) : events;
+  return { claim, evidence, events: visibleEvents };
 }
 
 export async function transitionClaim(org: string, actor: string, role: string, id: string, toStatus: ClaimStatus, note = "") {
@@ -227,23 +228,25 @@ export async function reviewClaimEvidence(org: string, actor: string, claimId: s
       await appendEvent({ organizationId: org, claimId, actorId: actor, action: "claim_evidence_reviewed", metadata: { evidenceId, status, note } }, session);
     });
   } finally { await session.endSession(); }
-  return ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).lean();
+  return ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("-storageRef").lean();
 }
 
 export async function settleClaim(org: string, actor: string, id: string, settlementAmountMinor: number, note: string) {
   if (!validId(id)) fail(400, "INVALID_CLAIM_ID", "A valid claim identifier is required.");
   if (!Number.isSafeInteger(settlementAmountMinor) || settlementAmountMinor < 0) fail(400, "INVALID_SETTLEMENT_AMOUNT", "Settlement amount must be a non-negative integer in minor currency units.");
+  if (typeof note !== "string" || note.trim().length < 5 || note.trim().length > 2000) fail(400, "SETTLEMENT_NOTE_REQUIRED", "A settlement rationale between 5 and 2000 characters is required.");
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       const claim = await Claim.findOne({ _id: id, organizationId: org, status: "approved" }).session(session);
       if (!claim) fail(409, "CLAIM_NOT_APPROVED", "Only an approved claim can be settled.");
       const policy = await Policy.findOne({ _id: claim.policyId, organizationId: org }).select("coverageLimitMinor deductibleMinor currency").session(session);
-      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > Math.max(0, policy.coverageLimitMinor - policy.deductibleMinor)) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the policy limit after deductible.");
+      const payableLimit = policy ? Math.min(claim.estimatedLossMinor, Math.max(0, policy.coverageLimitMinor - policy.deductibleMinor)) : 0;
+      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > payableLimit) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the estimated loss or policy limit after deductible.");
       claim.status = "settled";
       claim.settlementAmountMinor = settlementAmountMinor;
       claim.settledAt = new Date();
-      claim.decision = note;
+      claim.settlementNote = note.trim();
       claim.updatedBy = new Types.ObjectId(actor);
       await claim.save({ session });
       await appendEvent({ organizationId: org, claimId: id, actorId: actor, action: "claim_settled", fromStatus: "approved", toStatus: "settled", metadata: { settlementAmountMinor, currency: claim.currency, note } }, session);
