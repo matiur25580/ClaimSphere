@@ -67,7 +67,12 @@ describe("claims service integration",()=>{
   expect(ownHistory.events).toHaveLength(1);
   expect(ownHistory.events[0]?.action).toBe("policy_created");
   const otherOrganizationId=new Types.ObjectId();
+  const otherPolicyholderId=new Types.ObjectId();
+  await User.create({_id:otherPolicyholderId,email:"other.holder@example.com",passwordHash:"test-hash",firstName:"Morgan",lastName:"Holder"});
+  await Membership.create({userId:otherPolicyholderId,organizationId,role:"policyholder",status:"active"});
   await Organization.create({_id:otherOrganizationId,name:"Other Claims Tenant",slug:"other-claims-tenant",createdBy:adminId});
+  await expect(listPolicyEvents(String(organizationId),String(otherPolicyholderId),"policyholder",String(policy._id),{page:1,limit:10}))
+   .rejects.toMatchObject({status:404,code:"POLICY_NOT_FOUND"});
   await expect(listPolicyEvents(String(otherOrganizationId),String(adminId),"organization_admin",String(policy._id),{page:1,limit:10}))
    .rejects.toMatchObject({status:404,code:"POLICY_NOT_FOUND"});
  });
