@@ -241,8 +241,8 @@ export async function settleClaim(org: string, actor: string, id: string, settle
       const claim = await Claim.findOne({ _id: id, organizationId: org, status: "approved" }).session(session);
       if (!claim) fail(409, "CLAIM_NOT_APPROVED", "Only an approved claim can be settled.");
       const policy = await Policy.findOne({ _id: claim.policyId, organizationId: org }).select("coverageLimitMinor deductibleMinor currency").session(session);
-      const payableLimit = policy ? Math.min(claim.estimatedLossMinor, Math.max(0, policy.coverageLimitMinor - policy.deductibleMinor)) : 0;
-      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > payableLimit) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the estimated loss or policy limit after deductible.");
+      const payableLimit = policy ? Math.min(Math.max(0, claim.estimatedLossMinor - policy.deductibleMinor), policy.coverageLimitMinor) : 0;
+      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > payableLimit) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the estimated loss after deductible or the policy coverage limit.");
       claim.status = "settled";
       claim.settlementAmountMinor = settlementAmountMinor;
       claim.settledAt = new Date();
