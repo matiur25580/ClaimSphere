@@ -7,7 +7,7 @@ import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
 import {PolicyEvent} from "../models/policy-event.model.js";
 import {Policy} from "../models/policy.model.js";
-import {addClaimEvidence,createClaim,createPolicy,getClaim,listPolicyEvents,reviewClaimEvidence} from "./claims.service.js";
+import {addClaimEvidence,createClaim,createPolicy,getClaim,listPolicyEvents,reviewClaimEvidence,settleClaim,transitionClaim} from "./claims.service.js";
 
 const adminId=new Types.ObjectId();
 const policyholderId=new Types.ObjectId();
@@ -135,6 +135,7 @@ describe("claims service integration",()=>{
   });
   const reviewed=await reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"accepted","");
   expect(reviewed?.status).toBe("accepted");
+  expect(reviewed).not.toHaveProperty("storageRef");
   expect(String(reviewed?.reviewedBy)).toBe(String(reviewerId));
   await expect(reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"rejected","Changed decision"))
    .rejects.toMatchObject({status:409,code:"EVIDENCE_ALREADY_REVIEWED"});
@@ -154,6 +155,8 @@ describe("claims service integration",()=>{
   const detail=await getClaim(String(organizationId),String(result.claim._id),String(policyholderId),"policyholder");
   expect(detail.evidence).toHaveLength(1);
   expect(detail.evidence[0]).not.toHaveProperty("storageRef");
+  expect(detail.evidence[0]).not.toHaveProperty("reviewNote");
+  expect(detail.events.every(event=>!Object.prototype.hasOwnProperty.call(event,"metadata"))).toBe(true);
   const otherPolicyholderId=new Types.ObjectId();
   await User.create({_id:otherPolicyholderId,email:"unrelated.holder@example.com",passwordHash:"test-hash",firstName:"Riley",lastName:"Holder"});
   await Membership.create({userId:otherPolicyholderId,organizationId,role:"policyholder",status:"active"});
@@ -163,6 +166,26 @@ describe("claims service integration",()=>{
   await Organization.create({_id:otherOrganizationId,name:"Separate Claim Tenant",slug:"separate-claim-tenant",createdBy:adminId});
   await expect(getClaim(String(otherOrganizationId),String(result.claim._id),String(adminId),"organization_admin"))
    .rejects.toMatchObject({status:404,code:"CLAIM_NOT_FOUND"});
+ });
+ it("caps settlement by estimated loss, preserves the approval decision and records settlement rationale",async()=>{
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"triage");
+  await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"under_review");
+  const approved=await transitionClaim(String(organizationId),String(adminId),"organization_admin",String(result.claim._id),"approved","Approved after claim review.");
+  expect(approved.claim.decision).toBe("Approved after claim review.");
+  await expect(settleClaim(String(organizationId),String(adminId),String(result.claim._id),200001,"Settlement approved after review."))
+   .rejects.toMatchObject({status:400,code:"SETTLEMENT_LIMIT_EXCEEDED"});
+  const settled=await settleClaim(String(organizationId),String(adminId),String(result.claim._id),180000,"Final settlement authorized.");
+  expect(settled.claim.status).toBe("settled");
+  expect(settled.claim.settlementAmountMinor).toBe(180000);
+  expect(settled.claim.decision).toBe("Approved after claim review.");
+  expect(settled.claim.settlementNote).toBe("Final settlement authorized.");
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_settled",toStatus:"settled"})).toBe(1);
  });
  it("does not expose a policy belonging to another organization",async()=>{
   const otherOrganizationId=new Types.ObjectId();
