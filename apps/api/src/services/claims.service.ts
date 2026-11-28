@@ -38,25 +38,24 @@ export async function createPolicy(org: string, actor: string, input: {
   if (input.deductibleMinor > input.coverageLimitMinor) fail(400, "INVALID_POLICY_LIMITS", "The deductible cannot exceed the coverage limit.");
   const status = derivePolicyStatus(effectiveAt, expiresAt, now);
   const session = await mongoose.startSession();
-  let created: Awaited<ReturnType<typeof Policy.findById>> = null;
   try {
-    await session.withTransaction(async () => {
+    const created = await session.withTransaction(async () => {
       const [policy] = await Policy.create([{
         ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(),
         currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status,
         createdBy: actor, updatedBy: actor
       }], { session });
       if (!policy) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
-      created = policy;
       await appendPolicyEvent({
         organizationId: org, policyId: String(policy._id), actorId: actor,
         action: "policy_created", toStatus: status,
         metadata: { policyNumber: policy.policyNumber, effectiveAt: effectiveAt.toISOString(), expiresAt: expiresAt.toISOString() }
       }, session);
+      return policy;
     });
+    if (!created) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
+    return created;
   } finally { await session.endSession(); }
-  if (!created) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
-  return created;
 }
 
 export async function listPolicies(org: string, actor: string, role: string, filters: { status?: string | undefined; page: number; limit: number }) {
