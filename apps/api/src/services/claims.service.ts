@@ -214,14 +214,16 @@ export async function reviewClaimEvidence(org: string, actor: string, claimId: s
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
-      const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org, status: "pending_review" }).session(session);
-      if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Pending evidence metadata was not found in this organization.");
+      const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("uploadedBy status").session(session);
+      if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Evidence metadata was not found in this organization.");
       if (String(evidence.uploadedBy) === actor) fail(403, "SELF_EVIDENCE_REVIEW_BLOCKED", "You cannot review evidence that you uploaded.");
-      evidence.status = status;
-      evidence.reviewedBy = new Types.ObjectId(actor);
-      evidence.reviewedAt = new Date();
-      evidence.reviewNote = note;
-      await evidence.save({ session });
+      if (evidence.status !== "pending_review") fail(409, "EVIDENCE_ALREADY_REVIEWED", "Evidence can only be reviewed once.");
+      const reviewed = await ClaimEvidence.findOneAndUpdate(
+        { _id: evidenceId, claimId, organizationId: org, status: "pending_review" },
+        { $set: { status, reviewedBy: new Types.ObjectId(actor), reviewedAt: new Date(), reviewNote: note } },
+        { new: true, runValidators: true, session }
+      );
+      if (!reviewed) fail(409, "EVIDENCE_REVIEW_CONFLICT", "Another reviewer changed this evidence. Refresh and try again.");
       await appendEvent({ organizationId: org, claimId, actorId: actor, action: "claim_evidence_reviewed", metadata: { evidenceId, status, note } }, session);
     });
   } finally { await session.endSession(); }
