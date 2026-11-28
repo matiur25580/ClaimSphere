@@ -69,6 +69,21 @@ export async function listPolicies(org: string, actor: string, role: string, fil
   return { policies, pagination: { page: filters.page, limit: filters.limit, total, pages: Math.ceil(total / filters.limit) } };
 }
 
+export async function listPolicyEvents(org: string, actor: string, role: string, policyId: string, filters: { page: number; limit: number }) {
+  if (!validId(policyId)) fail(400, "INVALID_POLICY_ID", "A valid policy identifier is required.");
+  const policyQuery: Record<string, unknown> = { _id: policyId, organizationId: org };
+  if (role === "policyholder") policyQuery.policyholderUserId = actor;
+  const policy = await Policy.findOne(policyQuery).select("_id").lean();
+  if (!policy) fail(404, "POLICY_NOT_FOUND", "The policy was not found in this organization.");
+  const query = { organizationId: org, policyId };
+  const [events, total] = await Promise.all([
+    PolicyEvent.find(query).populate("actorId", "firstName lastName email")
+      .sort({ occurredAt: -1, _id: -1 }).skip((filters.page - 1) * filters.limit).limit(filters.limit).lean(),
+    PolicyEvent.countDocuments(query)
+  ]);
+  return { events, pagination: { page: filters.page, limit: filters.limit, total, pages: Math.ceil(total / filters.limit) } };
+}
+
 export async function createClaim(org: string, actor: string, role: string, input: {
   policyId: string; lossDate: string; lossType: string; lossDescription: string; estimatedLossMinor: number; severity: string;
 }) {
