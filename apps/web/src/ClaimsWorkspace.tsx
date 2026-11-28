@@ -4,6 +4,7 @@ import "./claims-workspace.css";
 
 type Policy={_id:string;policyNumber:string;productLine:string;currency:string;coverageLimitMinor:number;status:string};
 type Claim={_id:string;claimNumber:string;policyId:Policy|string;lossType:string;severity:string;status:string;estimatedLossMinor:number;currency:string;reportedAt:string};
+type PolicyEvent={_id:string;action:string;fromStatus?:string|null;toStatus?:string|null;occurredAt:string;actorId?:{firstName?:string;lastName?:string}|string};
 type PageData<T>={items:T[];pagination:{total:number}};
 async function request<T>(path:string,token:string,init:RequestInit={}):Promise<T>{
  const response=await fetch((import.meta.env.VITE_API_URL??"http://localhost:4000/api/v1").replace(/\/$/,"")+path,{...init,credentials:"include",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`,...init.headers}});
@@ -15,7 +16,7 @@ const money=(minor:number,currency:string)=>new Intl.NumberFormat(undefined,{sty
 const title=(value:string)=>value.replaceAll("_"," ").replace(/\b\w/g,m=>m.toUpperCase());
 
 export function ClaimsWorkspace({accessToken,role}:{accessToken:string;role:string}){
- const [claims,setClaims]=useState<Claim[]>([]),[policies,setPolicies]=useState<Policy[]>([]);
+ const [claims,setClaims]=useState<Claim[]>([]),[policies,setPolicies]=useState<Policy[]>([]),[policyEvents,setPolicyEvents]=useState<PolicyEvent[]>([]),[eventsLoading,setEventsLoading]=useState(false);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [form,setForm]=useState({policyId:"",lossDate:new Date().toISOString().slice(0,10),lossType:"collision",lossDescription:"",estimatedLoss:"",severity:"medium"});
  const canCreate=["organization_admin","claims_manager","claims_adjuster","policyholder"].includes(role);
@@ -29,6 +30,16 @@ export function ClaimsWorkspace({accessToken,role}:{accessToken:string;role:stri
   setForm(current=>({...current,policyId:current.policyId||eligiblePolicies.find(p=>p.status==="active")?._id||eligiblePolicies[0]?._id||""}));
  },[accessToken]);
  useEffect(()=>{setLoading(true);void refresh().catch(e=>setError(e instanceof Error?e.message:"Unable to load claims.")).finally(()=>setLoading(false));},[refresh]);
+ useEffect(()=>{
+  if(!form.policyId){setPolicyEvents([]);return;}
+  let active=true;setEventsLoading(true);
+  void request<{events:PolicyEvent[]}>(`/policies/${encodeURIComponent(form.policyId)}/events?limit=10`,accessToken)
+   .then(data=>{if(active)setPolicyEvents(data.events);})
+   .catch(e=>{if(active)setError(e instanceof Error?e.message:"Unable to load policy history.");})
+   .finally(()=>{if(active)setEventsLoading(false);});
+  return()=>{active=false;};
+ },[accessToken,form.policyId]);
+
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const amount=Math.round(Number(form.estimatedLoss)*100);
   if(!Number.isSafeInteger(amount)||amount<0){setError("Enter a valid estimated loss amount.");return;}
@@ -54,6 +65,7 @@ export function ClaimsWorkspace({accessToken,role}:{accessToken:string;role:stri
    <article className="live-panel live-form-panel"><div className="live-panel-head"><div><span className="eyebrow">FIRST NOTICE OF LOSS</span><h3>Report a loss</h3></div><FilePlus2 size={19}/></div>
     {canCreate?<form className="live-form" onSubmit={submit}>
      <label>Covered policy<select required value={form.policyId} onChange={e=>setForm({...form,policyId:e.target.value})}><option value="">Select a policy</option>{policies.map(p=><option key={p._id} value={p._id}>{p.policyNumber} · {title(p.productLine)} · {title(p.status)} · {money(p.coverageLimitMinor,p.currency)}</option>)}</select></label>
+     {form.policyId&&<div className="policy-history" aria-live="polite"><div className="policy-history-heading"><strong>Policy lifecycle history</strong><span>{eventsLoading?"Loading…":`${policyEvents.length} recent events`}</span></div>{!eventsLoading&&policyEvents.length===0?<p>No lifecycle events are available.</p>:<ol>{policyEvents.map(event=><li key={event._id}><span className="policy-history-dot"/><div><strong>{title(event.action)}</strong><small>{event.fromStatus&&event.toStatus?`${title(event.fromStatus)} → ${title(event.toStatus)}`:event.toStatus?title(event.toStatus):"Recorded"}</small><small>{new Date(event.occurredAt).toLocaleString()} · {typeof event.actorId==="object"&&event.actorId?`${event.actorId.firstName??""} ${event.actorId.lastName??""}`.trim()||"Organization member":"Organization member"}</small></div></li>)}</ol>}</div>}
      <label>Date of loss<input type="date" required value={form.lossDate} onChange={e=>setForm({...form,lossDate:e.target.value})}/></label>
      <label>Loss type<select value={form.lossType} onChange={e=>setForm({...form,lossType:e.target.value})}><option value="collision">Collision</option><option value="theft">Theft</option><option value="property_damage">Property damage</option><option value="water_damage">Water damage</option><option value="fire">Fire</option><option value="medical">Medical</option><option value="travel_disruption">Travel disruption</option><option value="liability">Liability</option><option value="other">Other</option></select></label>
      <label>Estimated loss amount<input type="number" min="0" step="0.01" required value={form.estimatedLoss} onChange={e=>setForm({...form,estimatedLoss:e.target.value})} placeholder="Estimated amount"/></label>
