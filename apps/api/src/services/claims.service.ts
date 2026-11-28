@@ -26,6 +26,14 @@ async function appendPolicyEvent(input: { organizationId: string; policyId: stri
   await PolicyEvent.create([{ ...input }], { session });
 }
 
+async function assertActiveReviewerMembership(org: string, actor: string, role: string, allowedRoles: readonly string[], session: mongoose.ClientSession) {
+  if (!allowedRoles.includes(role)) fail(403, "REVIEWER_ROLE_REQUIRED", "Your organization role cannot perform this review action.");
+  const membership = await Membership.findOne({
+    userId: actor, organizationId: org, status: "active", role
+  }).select("_id role").session(session).lean();
+  if (!membership) fail(403, "ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED", "An active organization membership with the required reviewer role is required.");
+}
+
 export async function createPolicy(org: string, actor: string, input: {
   policyNumber: string; policyholderUserId: string; productLine: string; insuredItem: string; coverageSummary: string;
   coverageLimitMinor: number; deductibleMinor: number; currency: string; effectiveAt: string; expiresAt: string;
@@ -155,6 +163,7 @@ export async function transitionClaim(org: string, actor: string, role: string, 
       if (["approved", "rejected"].includes(toStatus)) {
         if (!["organization_admin", "claims_manager", "finance_officer"].includes(role)) fail(403, "CLAIM_DECISION_PERMISSION_REQUIRED", "Only an authorized claims or finance reviewer can decide this claim.");
         if (String(claim.createdBy) === actor) fail(403, "SELF_REVIEW_BLOCKED", "The claim creator cannot approve or reject their own claim.");
+        await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "claims_manager", "finance_officer"], session);
         if (note.trim().length < 5) fail(400, "DECISION_NOTE_REQUIRED", "An approval or rejection rationale of at least five characters is required.");
         claim.decision = note;
         claim.decisionBy = new Types.ObjectId(actor);
@@ -209,12 +218,13 @@ export async function addClaimEvidence(org: string, actor: string, role: string,
   return ClaimEvidence.findOne({ _id: evidenceId, organizationId: org }).select("-storageRef").lean();
 }
 
-export async function reviewClaimEvidence(org: string, actor: string, claimId: string, evidenceId: string, status: "accepted" | "rejected", note: string) {
+export async function reviewClaimEvidence(org: string, actor: string, role: string, claimId: string, evidenceId: string, status: "accepted" | "rejected", note: string) {
   if (!validId(claimId) || !validId(evidenceId)) fail(400, "INVALID_EVIDENCE_ID", "Valid claim and evidence identifiers are required.");
   if (status === "rejected" && note.trim().length < 5) fail(400, "EVIDENCE_REJECTION_REASON_REQUIRED", "A reason is required to reject evidence.");
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
+      await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "claims_manager", "claims_adjuster"], session);
       const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("uploadedBy status").session(session);
       if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Evidence metadata was not found in this organization.");
       if (String(evidence.uploadedBy) === actor) fail(403, "SELF_EVIDENCE_REVIEW_BLOCKED", "You cannot review evidence that you uploaded.");
@@ -231,13 +241,14 @@ export async function reviewClaimEvidence(org: string, actor: string, claimId: s
   return ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("-storageRef").lean();
 }
 
-export async function settleClaim(org: string, actor: string, id: string, settlementAmountMinor: number, note: string) {
+export async function settleClaim(org: string, actor: string, role: string, id: string, settlementAmountMinor: number, note: string) {
   if (!validId(id)) fail(400, "INVALID_CLAIM_ID", "A valid claim identifier is required.");
   if (!Number.isSafeInteger(settlementAmountMinor) || settlementAmountMinor < 0) fail(400, "INVALID_SETTLEMENT_AMOUNT", "Settlement amount must be a non-negative integer in minor currency units.");
   if (typeof note !== "string" || note.trim().length < 5 || note.trim().length > 2000) fail(400, "SETTLEMENT_NOTE_REQUIRED", "A settlement rationale between 5 and 2000 characters is required.");
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
+      await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "finance_officer"], session);
       const claim = await Claim.findOne({ _id: id, organizationId: org, status: "approved" }).session(session);
       if (!claim) fail(409, "CLAIM_NOT_APPROVED", "Only an approved claim can be settled.");
       const policy = await Policy.findOne({ _id: claim.policyId, organizationId: org }).select("coverageLimitMinor deductibleMinor currency").session(session);
