@@ -14,7 +14,7 @@ const organizationId=new Types.ObjectId();
 
 beforeAll(async()=>{
  process.env.NODE_ENV="test";
- process.env.MONGODB_URI??="mongodb://127.0.0.1:27017/claimsphere_test?replicaSet=rs0";
+ process.env.MONGODB_URI="mongodb://127.0.0.1:27017/claimsphere_claims_integration?replicaSet=rs0";
  await mongoose.connect(process.env.MONGODB_URI);
  await Promise.all(Object.values(mongoose.connection.models).map(model=>model.init()));
 });
