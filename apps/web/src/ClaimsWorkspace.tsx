@@ -24,8 +24,9 @@ export function ClaimsWorkspace({accessToken,role}:{accessToken:string;role:stri
    request<{claims:Claim[];pagination:{total:number}}>("/claims?limit=50",accessToken),
    request<{policies:Policy[]}>("/policies?limit=100",accessToken)
   ]);
-  setClaims(claimData.claims);setPolicies(policyData.policies.filter(p=>p.status==="active"));
-  setForm(current=>({...current,policyId:current.policyId||policyData.policies.find(p=>p.status==="active")?._id||""}));
+  const eligiblePolicies=policyData.policies.filter(p=>p.status==="active"||p.status==="expired");
+  setClaims(claimData.claims);setPolicies(eligiblePolicies);
+  setForm(current=>({...current,policyId:current.policyId||eligiblePolicies.find(p=>p.status==="active")?._id||eligiblePolicies[0]?._id||""}));
  },[accessToken]);
  useEffect(()=>{setLoading(true);void refresh().catch(e=>setError(e instanceof Error?e.message:"Unable to load claims.")).finally(()=>setLoading(false));},[refresh]);
  async function submit(event:FormEvent<HTMLFormElement>){
@@ -52,14 +53,14 @@ export function ClaimsWorkspace({accessToken,role}:{accessToken:string;role:stri
    </article>
    <article className="live-panel live-form-panel"><div className="live-panel-head"><div><span className="eyebrow">FIRST NOTICE OF LOSS</span><h3>Report a loss</h3></div><FilePlus2 size={19}/></div>
     {canCreate?<form className="live-form" onSubmit={submit}>
-     <label>Covered policy<select required value={form.policyId} onChange={e=>setForm({...form,policyId:e.target.value})}><option value="">Select an active policy</option>{policies.map(p=><option key={p._id} value={p._id}>{p.policyNumber} · {title(p.productLine)} · {money(p.coverageLimitMinor,p.currency)}</option>)}</select></label>
+     <label>Covered policy<select required value={form.policyId} onChange={e=>setForm({...form,policyId:e.target.value})}><option value="">Select a policy</option>{policies.map(p=><option key={p._id} value={p._id}>{p.policyNumber} · {title(p.productLine)} · {title(p.status)} · {money(p.coverageLimitMinor,p.currency)}</option>)}</select></label>
      <label>Date of loss<input type="date" required value={form.lossDate} onChange={e=>setForm({...form,lossDate:e.target.value})}/></label>
      <label>Loss type<select value={form.lossType} onChange={e=>setForm({...form,lossType:e.target.value})}><option value="collision">Collision</option><option value="theft">Theft</option><option value="property_damage">Property damage</option><option value="water_damage">Water damage</option><option value="fire">Fire</option><option value="medical">Medical</option><option value="travel_disruption">Travel disruption</option><option value="liability">Liability</option><option value="other">Other</option></select></label>
      <label>Estimated loss amount<input type="number" min="0" step="0.01" required value={form.estimatedLoss} onChange={e=>setForm({...form,estimatedLoss:e.target.value})} placeholder="Estimated amount"/></label>
      <label>Severity<select value={form.severity} onChange={e=>setForm({...form,severity:e.target.value})}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label>
      <label>Incident description<textarea required minLength={10} maxLength={5000} rows={4} value={form.lossDescription} onChange={e=>setForm({...form,lossDescription:e.target.value})} placeholder="Describe when and how the loss occurred, known circumstances and immediate impact."/></label>
      <button className="primary-button" disabled={busy||!policies.length}>{busy?"Submitting…":"Submit first notice"} <ArrowUpRight size={15}/></button>
-     {!policies.length&&<small>No active policies are available in this organization. A claims manager must register and activate a policy first.</small>}
+     {!policies.length&&<small>No active or expired policies are available in this organization. A claims manager must register a policy first.</small>}{policies.some(p=>p.status==="expired")&&<small>Expired policies may be used only when the date of loss falls within the original coverage period. The API validates the coverage dates.</small>}
     </form>:<p className="live-empty">Your role can review claims but cannot submit a new notice.</p>}
    </article>
   </div>
