@@ -58,6 +58,9 @@ describe("claims service integration",()=>{
   });
   expect(result.claim.status).toBe("submitted");
   expect(result.claim.policyholderUserId.toString()).toBe(String(policyholderId));
+  const submissionActor=result.events[0]?.actorId as unknown as Record<string,unknown>;
+  expect(submissionActor).toHaveProperty("firstName","Taylor");
+  expect(submissionActor).not.toHaveProperty("email");
   expect(await Claim.countDocuments({organizationId,policyId:policy._id})).toBe(1);
   expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_submitted"})).toBe(1);
  });
