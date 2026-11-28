@@ -23,7 +23,7 @@ This milestone introduces the first operational insurance domain APIs under `/ap
 - Claim creation, status transitions, assignment, evidence registration/review and settlement commit together with their corresponding audit event in a MongoDB transaction.
 - Claim creators cannot approve/reject their own claims.
 - Claims managers/admins can assign only active tenant members with the claims-adjuster role.
-- Finance officers/admins can settle only approved claims. Settlement must not exceed the lower of the estimated loss and the policy coverage limit after deductible; the settlement rationale is stored separately from the original approval/rejection decision.
+- Finance officers/admins can settle only approved claims. Settlement must not exceed the lower of the estimated loss after applying the deductible and the policy coverage limit; the settlement rationale is stored separately from the original approval/rejection decision.
 
 ## Evidence metadata boundary
 
@@ -73,5 +73,5 @@ under_review / investigation -> rejected -> closed
 - Evidence metadata is not an upload mechanism. Add private object storage, server-side checksum/MIME verification, malware scanning, retention and authorized downloads.
 - Policyholder onboarding/invitations, policy endorsements, renewals, claims SLA scheduling, notifications, inspection assignments and document extraction are future milestones.
 - No fraud score or AI decision is generated. Any future risk signals must be explainable and reviewed by an authorized human.
-- Cross-tenant integration tests, concurrent workflow tests, privacy review and jurisdiction-specific insurance compliance review are required before real use.
+- Cross-tenant integration tests, concurrent workflow tests, privacy review and jurisdiction-specific insurance compliance review are required before real use. The claims integration suite now exercises concurrent status transitions and duplicate settlement attempts.
 - Claim and policy history currently expose operational actor names only; production deployments should apply an organization-specific retention schedule and access logging to audit-history reads.
