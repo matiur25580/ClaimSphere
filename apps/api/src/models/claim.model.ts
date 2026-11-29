@@ -17,6 +17,7 @@ const claimSchema=new Schema({
  decisionBy:{type:Schema.Types.ObjectId,ref:"User",default:null},
  decidedAt:{type:Date,default:null},
  settlementAmountMinor:{type:Number,min:0,max:Number.MAX_SAFE_INTEGER,default:null},
+ settlementNote:{type:String,trim:true,maxlength:2000,default:""},
  settledAt:{type:Date,default:null},
  createdBy:{type:Schema.Types.ObjectId,ref:"User",required:true},
  updatedBy:{type:Schema.Types.ObjectId,ref:"User",required:true}
