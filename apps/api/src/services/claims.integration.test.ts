@@ -6,7 +6,7 @@ import {Membership} from "../models/membership.model.js";
 import {Claim} from "../models/claim.model.js";
 import {ClaimEvent} from "../models/claim-event.model.js";
 import {Policy} from "../models/policy.model.js";
-import {createClaim,createPolicy} from "./claims.service.js";
+import {addClaimEvidence,createClaim,createPolicy,reviewClaimEvidence} from "./claims.service.js";
 
 const adminId=new Types.ObjectId();
 const policyholderId=new Types.ObjectId();
@@ -14,7 +14,7 @@ const organizationId=new Types.ObjectId();
 
 beforeAll(async()=>{
  process.env.NODE_ENV="test";
- process.env.MONGODB_URI??="mongodb://127.0.0.1:27017/claimsphere_test?replicaSet=rs0";
+ process.env.MONGODB_URI="mongodb://127.0.0.1:27017/claimsphere_claims_integration?replicaSet=rs0";
  await mongoose.connect(process.env.MONGODB_URI);
  await Promise.all(Object.values(mongoose.connection.models).map(model=>model.init()));
 });
@@ -69,6 +69,35 @@ describe("claims service integration",()=>{
    estimatedLossMinor:200000,
    severity:"medium"
   })).rejects.toMatchObject({status:409,code:"POLICY_NOT_IN_FORCE"});
+ });
+ it("prevents evidence submitters from reviewing their own uploads",async()=>{
+  const adjusterId=new Types.ObjectId();
+  const reviewerId=new Types.ObjectId();
+  await User.create([
+   {_id:adjusterId,email:"adjuster.claims@example.com",passwordHash:"test-hash",firstName:"Jordan",lastName:"Adjuster"},
+   {_id:reviewerId,email:"reviewer.claims@example.com",passwordHash:"test-hash",firstName:"Casey",lastName:"Reviewer"}
+  ]);
+  await Membership.create([
+   {userId:adjusterId,organizationId,role:"claims_adjuster",status:"active"},
+   {userId:reviewerId,organizationId,role:"claims_adjuster",status:"active"}
+  ]);
+  const policy=await createPolicy(String(organizationId),String(adminId),historicalPolicyInput);
+  const result=await createClaim(String(organizationId),String(policyholderId),"policyholder",{
+   policyId:String(policy._id),lossDate:"2024-08-15T12:00:00.000Z",lossType:"collision",
+   lossDescription:"A collision caused damage to the insured passenger vehicle.",
+   estimatedLossMinor:200000,severity:"medium"
+  });
+  const evidence=await addClaimEvidence(String(organizationId),String(adjusterId),"claims_adjuster",String(result.claim._id),{
+   fileName:"repair-estimate.pdf",mimeType:"application/pdf",sizeBytes:1024,
+   sha256:"a".repeat(64),storageRef:"claim_evidence_001",category:"repair_estimate"
+  });
+  await expect(reviewClaimEvidence(String(organizationId),String(adjusterId),String(result.claim._id),String(evidence?._id),"accepted","")).rejects.toMatchObject({
+   status:403,code:"SELF_EVIDENCE_REVIEW_BLOCKED"
+  });
+  const reviewed=await reviewClaimEvidence(String(organizationId),String(reviewerId),String(result.claim._id),String(evidence?._id),"accepted","");
+  expect(reviewed?.status).toBe("accepted");
+  expect(String(reviewed?.reviewedBy)).toBe(String(reviewerId));
+  expect(await ClaimEvent.countDocuments({organizationId,claimId:result.claim._id,action:"claim_evidence_reviewed"})).toBe(1);
  });
  it("does not expose a policy belonging to another organization",async()=>{
   const otherOrganizationId=new Types.ObjectId();

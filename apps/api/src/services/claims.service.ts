@@ -178,6 +178,7 @@ export async function reviewClaimEvidence(org: string, actor: string, claimId: s
     await session.withTransaction(async () => {
       const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org, status: "pending_review" }).session(session);
       if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Pending evidence metadata was not found in this organization.");
+      if (String(evidence.uploadedBy) === actor) fail(403, "SELF_EVIDENCE_REVIEW_BLOCKED", "You cannot review evidence that you uploaded.");
       evidence.status = status;
       evidence.reviewedBy = new Types.ObjectId(actor);
       evidence.reviewedAt = new Date();
