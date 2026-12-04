@@ -7,7 +7,7 @@ let app:Express;
 let agent:ReturnType<typeof request.agent>;
 const registration={email:"claims.admin@example.com",password:"correct-horse-battery-42",firstName:"Alex",lastName:"Morgan",organizationName:"Northstar Assurance",organizationSlug:"northstar-assurance"};
 
-beforeAll(async()=>{process.env.NODE_ENV="test";process.env.MONGODB_URI??="mongodb://127.0.0.1:27017/claimsphere_test";process.env.JWT_ACCESS_SECRET??="integration-test-secret-that-is-at-least-32-characters";({app}=await import("../app.js"));await mongoose.connect(process.env.MONGODB_URI);await Promise.all(Object.values(mongoose.connection.models).map(model=>model.init()));});
+beforeAll(async()=>{process.env.NODE_ENV="test";process.env.MONGODB_URI="mongodb://127.0.0.1:27017/claimsphere_auth_integration?replicaSet=rs0";process.env.JWT_ACCESS_SECRET??="integration-test-secret-that-is-at-least-32-characters";({app}=await import("../app.js"));await mongoose.connect(process.env.MONGODB_URI);await Promise.all(Object.values(mongoose.connection.models).map(model=>model.init()));});
 beforeEach(async()=>{await Promise.all(Object.values(mongoose.connection.collections).map(collection=>collection.deleteMany({})));agent=request.agent(app);});
 afterAll(async()=>{await mongoose.disconnect();});
 
