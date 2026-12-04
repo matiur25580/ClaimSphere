@@ -59,3 +59,8 @@ export const settlementSchema=z.object({
  settlementAmountMinor:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
  note:z.string().trim().min(5).max(2000)
 }).strict();
+
+export const policyEventListSchema=z.object({
+ page:z.coerce.number().int().min(1).default(1),
+ limit:z.coerce.number().int().min(1).max(100).default(25)
+}).strict();

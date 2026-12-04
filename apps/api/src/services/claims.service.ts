@@ -5,7 +5,8 @@ import { ClaimEvidence } from "../models/claim-evidence.model.js";
 import { ClaimEvent } from "../models/claim-event.model.js";
 import { Membership } from "../models/membership.model.js";
 import { Policy } from "../models/policy.model.js";
-import { canRoleTransition, canTransitionClaim, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
+import { PolicyEvent } from "../models/policy-event.model.js";
+import { canRoleTransition, canTransitionClaim, derivePolicyStatus, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
 type ClaimStatus = "submitted" | "triage" | "under_review" | "awaiting_documents" | "investigation" | "approved" | "rejected" | "settled" | "closed";
 
 export class ClaimsError extends Error {
@@ -21,6 +22,18 @@ async function appendEvent(input: { organizationId: string; claimId: string; act
   else await ClaimEvent.create(payload);
 }
 
+async function appendPolicyEvent(input: { organizationId: string; policyId: string; actorId: string; action: string; fromStatus?: string | null; toStatus?: string | null; metadata?: Record<string, unknown> }, session: mongoose.ClientSession) {
+  await PolicyEvent.create([{ ...input }], { session });
+}
+
+async function assertActiveReviewerMembership(org: string, actor: string, role: string, allowedRoles: readonly string[], session: mongoose.ClientSession) {
+  if (!allowedRoles.includes(role)) fail(403, "REVIEWER_ROLE_REQUIRED", "Your organization role cannot perform this review action.");
+  const membership = await Membership.findOne({
+    userId: actor, organizationId: org, status: "active", role
+  }).select("_id role").session(session).lean();
+  if (!membership) fail(403, "ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED", "An active organization membership with the required reviewer role is required.");
+}
+
 export async function createPolicy(org: string, actor: string, input: {
   policyNumber: string; policyholderUserId: string; productLine: string; insuredItem: string; coverageSummary: string;
   coverageLimitMinor: number; deductibleMinor: number; currency: string; effectiveAt: string; expiresAt: string;
@@ -29,10 +42,28 @@ export async function createPolicy(org: string, actor: string, input: {
   const member = await Membership.findOne({ userId: input.policyholderUserId, organizationId: org, status: "active", role: "policyholder" }).select("_id");
   if (!member) fail(400, "POLICYHOLDER_MEMBERSHIP_REQUIRED", "The policyholder must have an active policyholder membership in this organization.");
   const effectiveAt = new Date(input.effectiveAt), expiresAt = new Date(input.expiresAt), now = new Date();
-  if (!Number.isFinite(effectiveAt.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= effectiveAt || expiresAt <= now) fail(400, "INVALID_POLICY_TERM", "Policy expiry must be after its effective date and in the future.");
+  if (!Number.isFinite(effectiveAt.getTime()) || !Number.isFinite(expiresAt.getTime()) || expiresAt <= effectiveAt) fail(400, "INVALID_POLICY_TERM", "Policy expiry must be after its effective date.");
   if (input.deductibleMinor > input.coverageLimitMinor) fail(400, "INVALID_POLICY_LIMITS", "The deductible cannot exceed the coverage limit.");
-  const status = effectiveAt <= now && expiresAt >= now ? "active" : "draft";
-  return Policy.create({ ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(), currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status, createdBy: actor, updatedBy: actor });
+  const status = derivePolicyStatus(effectiveAt, expiresAt, now);
+  const session = await mongoose.startSession();
+  try {
+    const created = await session.withTransaction(async () => {
+      const [policy] = await Policy.create([{
+        ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(),
+        currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status,
+        createdBy: actor, updatedBy: actor
+      }], { session });
+      if (!policy) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
+      await appendPolicyEvent({
+        organizationId: org, policyId: String(policy._id), actorId: actor,
+        action: "policy_created", toStatus: status,
+        metadata: { policyNumber: policy.policyNumber, effectiveAt: effectiveAt.toISOString(), expiresAt: expiresAt.toISOString() }
+      }, session);
+      return policy;
+    });
+    if (!created) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
+    return created;
+  } finally { await session.endSession(); }
 }
 
 export async function listPolicies(org: string, actor: string, role: string, filters: { status?: string | undefined; page: number; limit: number }) {
@@ -44,6 +75,21 @@ export async function listPolicies(org: string, actor: string, role: string, fil
     Policy.countDocuments(query)
   ]);
   return { policies, pagination: { page: filters.page, limit: filters.limit, total, pages: Math.ceil(total / filters.limit) } };
+}
+
+export async function listPolicyEvents(org: string, actor: string, role: string, policyId: string, filters: { page: number; limit: number }) {
+  if (!validId(policyId)) fail(400, "INVALID_POLICY_ID", "A valid policy identifier is required.");
+  const policyQuery: Record<string, unknown> = { _id: policyId, organizationId: org };
+  if (role === "policyholder") policyQuery.policyholderUserId = actor;
+  const policy = await Policy.findOne(policyQuery).select("_id").lean();
+  if (!policy) fail(404, "POLICY_NOT_FOUND", "The policy was not found in this organization.");
+  const query = { organizationId: org, policyId };
+  const [events, total] = await Promise.all([
+    PolicyEvent.find(query).populate("actorId", "firstName lastName")
+      .sort({ occurredAt: -1, _id: -1 }).skip((filters.page - 1) * filters.limit).limit(filters.limit).lean(),
+    PolicyEvent.countDocuments(query)
+  ]);
+  return { events, pagination: { page: filters.page, limit: filters.limit, total, pages: Math.ceil(total / filters.limit) } };
 }
 
 export async function createClaim(org: string, actor: string, role: string, input: {
@@ -82,7 +128,7 @@ export async function listClaims(org: string, actor: string, role: string, filte
   if (filters.status) query.status = filters.status;
   if (filters.severity) query.severity = filters.severity;
   const [claims, total] = await Promise.all([
-    Claim.find(query).populate("policyId", "policyNumber productLine currency coverageLimitMinor").populate("assignedAdjusterId", "firstName lastName email")
+    Claim.find(query).populate("policyId", "policyNumber productLine currency coverageLimitMinor").populate("assignedAdjusterId", "firstName lastName")
       .sort({ reportedAt: -1, _id: 1 }).skip((filters.page - 1) * filters.limit).limit(filters.limit).lean(),
     Claim.countDocuments(query)
   ]);
@@ -94,13 +140,14 @@ export async function getClaim(org: string, id: string, actor: string, role: str
   const query: Record<string, unknown> = { _id: id, organizationId: org };
   if (role === "policyholder") query.policyholderUserId = actor;
   const claim = await Claim.findOne(query).populate("policyId", "policyNumber productLine insuredItem coverageSummary coverageLimitMinor deductibleMinor currency effectiveAt expiresAt")
-    .populate("assignedAdjusterId", "firstName lastName email").lean();
+    .populate("assignedAdjusterId", "firstName lastName").lean();
   if (!claim) fail(404, "CLAIM_NOT_FOUND", "The claim was not found in this organization.");
   const [evidence, events] = await Promise.all([
-    ClaimEvidence.find({ claimId: id, organizationId: org }).sort({ createdAt: -1 }).lean(),
-    ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName email").sort({ occurredAt: 1 }).lean()
+    ClaimEvidence.find({ claimId: id, organizationId: org }).select(role === "policyholder" ? "-storageRef -reviewNote" : "-storageRef").sort({ createdAt: -1 }).lean(),
+    ClaimEvent.find({ claimId: id, organizationId: org }).populate("actorId", "firstName lastName").sort({ occurredAt: 1 }).lean()
   ]);
-  return { claim, evidence, events };
+  const visibleEvents = role === "policyholder" ? events.map(({ metadata: _internalMetadata, ...event }) => event) : events;
+  return { claim, evidence, events: visibleEvents };
 }
 
 export async function transitionClaim(org: string, actor: string, role: string, id: string, toStatus: ClaimStatus, note = "") {
@@ -116,6 +163,7 @@ export async function transitionClaim(org: string, actor: string, role: string, 
       if (["approved", "rejected"].includes(toStatus)) {
         if (!["organization_admin", "claims_manager", "finance_officer"].includes(role)) fail(403, "CLAIM_DECISION_PERMISSION_REQUIRED", "Only an authorized claims or finance reviewer can decide this claim.");
         if (String(claim.createdBy) === actor) fail(403, "SELF_REVIEW_BLOCKED", "The claim creator cannot approve or reject their own claim.");
+        await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "claims_manager", "finance_officer"], session);
         if (note.trim().length < 5) fail(400, "DECISION_NOTE_REQUIRED", "An approval or rejection rationale of at least five characters is required.");
         claim.decision = note;
         claim.decisionBy = new Types.ObjectId(actor);
@@ -167,42 +215,49 @@ export async function addClaimEvidence(org: string, actor: string, role: string,
     });
   } finally { await session.endSession(); }
   if (!evidenceId) fail(500, "EVIDENCE_CREATE_FAILED", "Evidence metadata could not be registered.");
-  return ClaimEvidence.findOne({ _id: evidenceId, organizationId: org }).lean();
+  return ClaimEvidence.findOne({ _id: evidenceId, organizationId: org }).select("-storageRef").lean();
 }
 
-export async function reviewClaimEvidence(org: string, actor: string, claimId: string, evidenceId: string, status: "accepted" | "rejected", note: string) {
+export async function reviewClaimEvidence(org: string, actor: string, role: string, claimId: string, evidenceId: string, status: "accepted" | "rejected", note: string) {
   if (!validId(claimId) || !validId(evidenceId)) fail(400, "INVALID_EVIDENCE_ID", "Valid claim and evidence identifiers are required.");
   if (status === "rejected" && note.trim().length < 5) fail(400, "EVIDENCE_REJECTION_REASON_REQUIRED", "A reason is required to reject evidence.");
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
-      const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org, status: "pending_review" }).session(session);
-      if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Pending evidence metadata was not found in this organization.");
-      evidence.status = status;
-      evidence.reviewedBy = new Types.ObjectId(actor);
-      evidence.reviewedAt = new Date();
-      evidence.reviewNote = note;
-      await evidence.save({ session });
+      await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "claims_manager", "claims_adjuster"], session);
+      const evidence = await ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("uploadedBy status").session(session);
+      if (!evidence) fail(404, "EVIDENCE_NOT_FOUND", "Evidence metadata was not found in this organization.");
+      if (String(evidence.uploadedBy) === actor) fail(403, "SELF_EVIDENCE_REVIEW_BLOCKED", "You cannot review evidence that you uploaded.");
+      if (evidence.status !== "pending_review") fail(409, "EVIDENCE_ALREADY_REVIEWED", "Evidence can only be reviewed once.");
+      const reviewed = await ClaimEvidence.findOneAndUpdate(
+        { _id: evidenceId, claimId, organizationId: org, status: "pending_review" },
+        { $set: { status, reviewedBy: new Types.ObjectId(actor), reviewedAt: new Date(), reviewNote: note } },
+        { new: true, runValidators: true, session }
+      );
+      if (!reviewed) fail(409, "EVIDENCE_REVIEW_CONFLICT", "Another reviewer changed this evidence. Refresh and try again.");
       await appendEvent({ organizationId: org, claimId, actorId: actor, action: "claim_evidence_reviewed", metadata: { evidenceId, status, note } }, session);
     });
   } finally { await session.endSession(); }
-  return ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).lean();
+  return ClaimEvidence.findOne({ _id: evidenceId, claimId, organizationId: org }).select("-storageRef").lean();
 }
 
-export async function settleClaim(org: string, actor: string, id: string, settlementAmountMinor: number, note: string) {
+export async function settleClaim(org: string, actor: string, role: string, id: string, settlementAmountMinor: number, note: string) {
   if (!validId(id)) fail(400, "INVALID_CLAIM_ID", "A valid claim identifier is required.");
   if (!Number.isSafeInteger(settlementAmountMinor) || settlementAmountMinor < 0) fail(400, "INVALID_SETTLEMENT_AMOUNT", "Settlement amount must be a non-negative integer in minor currency units.");
+  if (typeof note !== "string" || note.trim().length < 5 || note.trim().length > 2000) fail(400, "SETTLEMENT_NOTE_REQUIRED", "A settlement rationale between 5 and 2000 characters is required.");
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
+      await assertActiveReviewerMembership(org, actor, role, ["organization_admin", "finance_officer"], session);
       const claim = await Claim.findOne({ _id: id, organizationId: org, status: "approved" }).session(session);
       if (!claim) fail(409, "CLAIM_NOT_APPROVED", "Only an approved claim can be settled.");
       const policy = await Policy.findOne({ _id: claim.policyId, organizationId: org }).select("coverageLimitMinor deductibleMinor currency").session(session);
-      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > Math.max(0, policy.coverageLimitMinor - policy.deductibleMinor)) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the policy limit after deductible.");
+      const payableLimit = policy ? Math.min(Math.max(0, claim.estimatedLossMinor - policy.deductibleMinor), policy.coverageLimitMinor) : 0;
+      if (!policy || policy.currency !== claim.currency || settlementAmountMinor > payableLimit) fail(400, "SETTLEMENT_LIMIT_EXCEEDED", "Settlement must use the policy currency and cannot exceed the estimated loss after deductible or the policy coverage limit.");
       claim.status = "settled";
       claim.settlementAmountMinor = settlementAmountMinor;
       claim.settledAt = new Date();
-      claim.decision = note;
+      claim.settlementNote = note.trim();
       claim.updatedBy = new Types.ObjectId(actor);
       await claim.save({ session });
       await appendEvent({ organizationId: org, claimId: id, actorId: actor, action: "claim_settled", fromStatus: "approved", toStatus: "settled", metadata: { settlementAmountMinor, currency: claim.currency, note } }, session);
@@ -214,11 +269,23 @@ export async function settleClaim(org: string, actor: string, id: string, settle
 export async function activatePolicy(org: string, actor: string, id: string) {
   if (!validId(id)) fail(400, "INVALID_POLICY_ID", "A valid policy identifier is required.");
   const now = new Date();
-  const policy = await Policy.findOneAndUpdate(
-    { _id: id, organizationId: org, status: "draft", effectiveAt: { $lte: now }, expiresAt: { $gt: now } },
-    { $set: { status: "active", updatedBy: actor } },
-    { new: true, runValidators: true }
-  );
-  if (!policy) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
-  return policy;
+  const session = await mongoose.startSession();
+  let activated: Awaited<ReturnType<typeof Policy.findById>> = null;
+  try {
+    await session.withTransaction(async () => {
+      const policy = await Policy.findOneAndUpdate(
+        { _id: id, organizationId: org, status: "draft", effectiveAt: { $lte: now }, expiresAt: { $gt: now } },
+        { $set: { status: "active", updatedBy: actor } },
+        { new: true, runValidators: true, session }
+      );
+      if (!policy) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
+      activated = policy;
+      await appendPolicyEvent({
+        organizationId: org, policyId: id, actorId: actor,
+        action: "policy_activated", fromStatus: "draft", toStatus: "active"
+      }, session);
+    });
+  } finally { await session.endSession(); }
+  if (!activated) fail(409, "POLICY_NOT_ACTIVATABLE", "Only a draft policy within its effective date window can be activated.");
+  return activated;
 }
