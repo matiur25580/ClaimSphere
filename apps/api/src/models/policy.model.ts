@@ -1,5 +1,26 @@
-import {Schema,model} from "mongoose";
-const policySchema=new Schema({
+import {Schema,model,Types} from "mongoose";
+
+export type PolicyProductLine="auto"|"home"|"property"|"commercial"|"health"|"travel"|"other";
+export type PolicyStatus="draft"|"active"|"expired"|"cancelled";
+interface PolicyRecord {
+ organizationId:Types.ObjectId;
+ policyNumber:string;
+ policyholderUserId:Types.ObjectId;
+ productLine:PolicyProductLine;
+ insuredItem:string;
+ coverageSummary:string;
+ coverageLimitMinor:number;
+ deductibleMinor:number;
+ currency:string;
+ effectiveAt:Date;
+ expiresAt:Date;
+ status:PolicyStatus;
+ createdBy:Types.ObjectId;
+ updatedBy:Types.ObjectId;
+ createdAt?:Date;
+ updatedAt?:Date;
+}
+const policySchema=new Schema<PolicyRecord>({
  organizationId:{type:Schema.Types.ObjectId,ref:"Organization",required:true,index:true},
  policyNumber:{type:String,required:true,trim:true,uppercase:true,maxlength:64},
  policyholderUserId:{type:Schema.Types.ObjectId,ref:"User",required:true,index:true},
@@ -17,4 +38,4 @@ const policySchema=new Schema({
 },{timestamps:true,optimisticConcurrency:true});
 policySchema.index({organizationId:1,policyNumber:1},{unique:true});
 policySchema.index({organizationId:1,policyholderUserId:1,status:1,expiresAt:1});
-export const Policy=model("Policy",policySchema);
+export const Policy=model<PolicyRecord>("Policy",policySchema);
