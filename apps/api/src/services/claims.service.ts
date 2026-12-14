@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import mongoose, { Types } from "mongoose";
-import { Claim } from "../models/claim.model.js";
-import { ClaimEvidence } from "../models/claim-evidence.model.js";
+import { Claim, type ClaimLossType, type ClaimSeverity } from "../models/claim.model.js";
+import { ClaimEvidence, type EvidenceCategory, type EvidenceMimeType } from "../models/claim-evidence.model.js";
 import { ClaimEvent } from "../models/claim-event.model.js";
-import { Membership } from "../models/membership.model.js";
-import { Policy } from "../models/policy.model.js";
+import { Membership, type MembershipRole } from "../models/membership.model.js";
+import { Policy, type PolicyProductLine } from "../models/policy.model.js";
 import { PolicyEvent } from "../models/policy-event.model.js";
 import { canRoleTransition, canTransitionClaim, derivePolicyStatus, isEvidenceMetadataSafe, isLossCovered } from "./claims.rules.js";
 type ClaimStatus = "submitted" | "triage" | "under_review" | "awaiting_documents" | "investigation" | "approved" | "rejected" | "settled" | "closed";
@@ -26,16 +26,16 @@ async function appendPolicyEvent(input: { organizationId: string; policyId: stri
   await PolicyEvent.create([{ ...input }], { session });
 }
 
-async function assertActiveReviewerMembership(org: string, actor: string, role: string, allowedRoles: readonly string[], session: mongoose.ClientSession) {
-  if (!allowedRoles.includes(role)) fail(403, "REVIEWER_ROLE_REQUIRED", "Your organization role cannot perform this review action.");
+async function assertActiveReviewerMembership(org: string, actor: string, role: string, allowedRoles: readonly MembershipRole[], session: mongoose.ClientSession) {
+  if (!allowedRoles.includes(role as MembershipRole)) fail(403, "REVIEWER_ROLE_REQUIRED", "Your organization role cannot perform this review action.");
   const membership = await Membership.findOne({
-    userId: actor, organizationId: org, status: "active", role
+    userId: actor, organizationId: org, status: "active", role: role as MembershipRole
   }).select("_id role").session(session).lean();
   if (!membership) fail(403, "ACTIVE_REVIEWER_MEMBERSHIP_REQUIRED", "An active organization membership with the required reviewer role is required.");
 }
 
 export async function createPolicy(org: string, actor: string, input: {
-  policyNumber: string; policyholderUserId: string; productLine: string; insuredItem: string; coverageSummary: string;
+  policyNumber: string; policyholderUserId: string; productLine: PolicyProductLine; insuredItem: string; coverageSummary: string;
   coverageLimitMinor: number; deductibleMinor: number; currency: string; effectiveAt: string; expiresAt: string;
 }) {
   if (!validId(input.policyholderUserId)) fail(400, "INVALID_POLICYHOLDER", "A valid policyholder user identifier is required.");
@@ -49,9 +49,9 @@ export async function createPolicy(org: string, actor: string, input: {
   try {
     const created = await session.withTransaction(async () => {
       const [policy] = await Policy.create([{
-        ...input, organizationId: org, policyNumber: input.policyNumber.toUpperCase(),
+        ...input, organizationId: new Types.ObjectId(org), policyNumber: input.policyNumber.toUpperCase(),
         currency: input.currency.toUpperCase(), effectiveAt, expiresAt, status,
-        createdBy: actor, updatedBy: actor
+        createdBy: new Types.ObjectId(actor), updatedBy: new Types.ObjectId(actor)
       }], { session });
       if (!policy) fail(500, "POLICY_CREATE_FAILED", "The policy could not be created.");
       await appendPolicyEvent({
@@ -93,7 +93,7 @@ export async function listPolicyEvents(org: string, actor: string, role: string,
 }
 
 export async function createClaim(org: string, actor: string, role: string, input: {
-  policyId: string; lossDate: string; lossType: string; lossDescription: string; estimatedLossMinor: number; severity: string;
+  policyId: string; lossDate: string; lossType: ClaimLossType; lossDescription: string; estimatedLossMinor: number; severity: ClaimSeverity;
 }) {
   if (!validId(input.policyId)) fail(400, "INVALID_POLICY_ID", "A valid policy identifier is required.");
   const policy = await Policy.findOne({ _id: input.policyId, organizationId: org }).lean();
@@ -107,11 +107,11 @@ export async function createClaim(org: string, actor: string, role: string, inpu
   try {
     await session.withTransaction(async () => {
       const [claim] = await Claim.create([{
-        organizationId: org, claimNumber: claimNumber(), policyId: policy._id,
+        organizationId: new Types.ObjectId(org), claimNumber: claimNumber(), policyId: policy._id,
         policyholderUserId: policy.policyholderUserId, lossDate: new Date(input.lossDate),
         lossType: input.lossType, lossDescription: input.lossDescription,
         estimatedLossMinor: input.estimatedLossMinor, currency: policy.currency,
-        severity: input.severity, status: "submitted", createdBy: actor, updatedBy: actor
+        severity: input.severity, status: "submitted", createdBy: new Types.ObjectId(actor), updatedBy: new Types.ObjectId(actor)
       }], { session });
       if (!claim) fail(500, "CLAIM_CREATE_FAILED", "The claim could not be created.");
       claimId = claim._id;
@@ -198,7 +198,7 @@ export async function assignClaim(org: string, actor: string, id: string, adjust
 }
 
 export async function addClaimEvidence(org: string, actor: string, role: string, id: string, input: {
-  fileName: string; mimeType: string; sizeBytes: number; sha256: string; storageRef: string; category: string;
+  fileName: string; mimeType: EvidenceMimeType; sizeBytes: number; sha256: string; storageRef: string; category: EvidenceCategory;
 }) {
   if (!validId(id)) fail(400, "INVALID_CLAIM_ID", "A valid claim identifier is required.");
   if (!isEvidenceMetadataSafe(input)) fail(400, "UNSAFE_EVIDENCE_METADATA", "Evidence metadata must include a SHA-256 checksum, opaque storage reference and a file size up to 25 MB.");
@@ -208,7 +208,7 @@ export async function addClaimEvidence(org: string, actor: string, role: string,
     await session.withTransaction(async () => {
       const claim = await Claim.findOne({ _id: id, organizationId: org, status: { $nin: ["closed", "rejected", "settled"] }, ...(role === "policyholder" ? { policyholderUserId: actor } : {}) }).session(session);
       if (!claim) fail(404, "CLAIM_NOT_FOUND", "The claim was not found or is not available for evidence submission.");
-      const [evidence] = await ClaimEvidence.create([{ ...input, organizationId: org, claimId: id, uploadedBy: actor }], { session });
+      const [evidence] = await ClaimEvidence.create([{ ...input, organizationId: new Types.ObjectId(org), claimId: new Types.ObjectId(id), uploadedBy: new Types.ObjectId(actor) }], { session });
       if (!evidence) fail(500, "EVIDENCE_CREATE_FAILED", "Evidence metadata could not be registered.");
       evidenceId = evidence._id;
       await appendEvent({ organizationId: org, claimId: id, actorId: actor, action: "claim_evidence_metadata_added", metadata: { evidenceId: evidence.id, category: input.category, sizeBytes: input.sizeBytes } }, session);
