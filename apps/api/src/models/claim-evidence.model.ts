@@ -1,5 +1,26 @@
-import {Schema,model} from "mongoose";
-const claimEvidenceSchema=new Schema({
+import {Schema,model,Types} from "mongoose";
+
+export type EvidenceMimeType="application/pdf"|"image/jpeg"|"image/png"|"image/webp"|"text/plain";
+export type EvidenceCategory="incident_photo"|"invoice"|"police_report"|"medical_document"|"repair_estimate"|"other";
+export type EvidenceReviewStatus="pending_review"|"accepted"|"rejected";
+interface ClaimEvidenceRecord {
+ organizationId:Types.ObjectId;
+ claimId:Types.ObjectId;
+ fileName:string;
+ mimeType:EvidenceMimeType;
+ sizeBytes:number;
+ sha256:string;
+ storageRef:string;
+ category:EvidenceCategory;
+ status:EvidenceReviewStatus;
+ uploadedBy:Types.ObjectId;
+ reviewedBy?:Types.ObjectId|null;
+ reviewedAt?:Date|null;
+ reviewNote?:string;
+ createdAt?:Date;
+ updatedAt?:Date;
+}
+const claimEvidenceSchema=new Schema<ClaimEvidenceRecord>({
  organizationId:{type:Schema.Types.ObjectId,ref:"Organization",required:true,index:true},
  claimId:{type:Schema.Types.ObjectId,ref:"Claim",required:true,index:true},
  fileName:{type:String,required:true,trim:true,maxlength:180},
@@ -16,4 +37,4 @@ const claimEvidenceSchema=new Schema({
 },{timestamps:true});
 claimEvidenceSchema.index({organizationId:1,claimId:1,createdAt:-1});
 claimEvidenceSchema.index({organizationId:1,storageRef:1},{unique:true});
-export const ClaimEvidence=model("ClaimEvidence",claimEvidenceSchema);
+export const ClaimEvidence=model<ClaimEvidenceRecord>("ClaimEvidence",claimEvidenceSchema);
