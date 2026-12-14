@@ -36,7 +36,7 @@ afterAll(async()=>{await mongoose.disconnect();});
 const historicalPolicyInput={
  policyNumber:"HIST-2024-001",
  policyholderUserId:String(policyholderId),
- productLine:"auto",
+ productLine:"auto" as const,
  insuredItem:"2019 passenger vehicle",
  coverageSummary:"Comprehensive vehicle coverage for collision and theft.",
  coverageLimitMinor:500000,
